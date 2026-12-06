@@ -35,11 +35,11 @@
 #include <unistd.h>
 #include <webgpu/webgpu_cpp.h>
 
+#include <iterator>
 #include <memory>
 #include <vector>
 
 #include "JNIClasses.h"
-#include "JNIContext.h"
 #include "src/dawn/common/ColorSpace.h"
 #include "src/dawn/common/ExternalTextureParams.h"
 #include "structures.h"
@@ -61,6 +61,7 @@ struct AhbTextureWrapper {
     wgpu::ExternalTexture externalTexture;
     AHardwareBuffer* ahb = nullptr;
     wgpu::Device device;
+    bool isVulkan = false;
 };
 
 struct UniqueFd {
@@ -139,6 +140,12 @@ void ReleaseAHardwareBuffer(AHardwareBuffer* ahb) {
     }
 }
 
+bool IsVulkanDevice(const wgpu::Device& device) {
+    wgpu::AdapterInfo adapterInfo = {};
+    return device.GetAdapterInfo(&adapterInfo) == wgpu::Status::Success &&
+           adapterInfo.backendType == wgpu::BackendType::Vulkan;
+}
+
 }  // namespace
 
 extern "C" {
@@ -204,7 +211,6 @@ Java_androidx_webgpu_helper_GPUAndroidHardwareBufferUtil_createTextureNative(JNI
                                                                              jobject deviceObj,
                                                                              jobject hardwareBuffer,
                                                                              jint usage) {
-    JNIContext c(env);
     JNIClasses* classes = JNIClasses::getInstance(env);
     wgpu::Device device = nullptr;
     AHardwareBuffer* ahb = nullptr;
@@ -269,6 +275,7 @@ Java_androidx_webgpu_helper_GPUAndroidHardwareBufferUtil_createTextureNative(JNI
     wrapper->stm = std::move(stm);
     wrapper->texture = std::move(texture);
     wrapper->ahb = ahb;
+    wrapper->isVulkan = IsVulkanDevice(device);
     wrapper->device = std::move(device);
 
     jlong wrapPtr = reinterpret_cast<jlong>(wrapper.get());
@@ -292,7 +299,6 @@ Java_androidx_webgpu_helper_GPUAndroidHardwareBufferUtil_createExternalTextureNa
     jobject deviceObj,
     jobject hardwareBuffer,
     jobject descriptorObj) {
-    JNIContext c(env);
     JNIClasses* classes = JNIClasses::getInstance(env);
     if (!descriptorObj) {
         env->ThrowNew(classes->javaIllegalStateException,
@@ -399,6 +405,7 @@ Java_androidx_webgpu_helper_GPUAndroidHardwareBufferUtil_createExternalTextureNa
     extDesc.srcTransferFunctionParameters = params.srcTransferFunction.data();
     extDesc.dstTransferFunctionParameters = params.dstTransferFunction.data();
     extDesc.gamutConversionMatrix = params.gamutConversionMatrix.data();
+    extDesc.doYuvToRgbConversionOnly = params.doYuvToRgbConversionOnly;
 
     jobject originObj =
         env->CallObjectMethod(descriptorObj, classes->externalTextureDescriptorGetCropOrigin);
@@ -479,6 +486,7 @@ Java_androidx_webgpu_helper_GPUAndroidHardwareBufferUtil_createExternalTextureNa
     wrapper->view = std::move(view);
     wrapper->externalTexture = std::move(externalTexture);
     wrapper->ahb = ahb;
+    wrapper->isVulkan = IsVulkanDevice(device);
     wrapper->device = std::move(device);
 
     jlong wrapPtr = reinterpret_cast<jlong>(wrapper.get());
@@ -513,10 +521,14 @@ Java_androidx_webgpu_GPUHardwareBufferWrapper_nativeBeginAccess(JNIEnv* env,
     if (fences != nullptr) {
         jsize len = env->GetArrayLength(fences);
         if (len > 0) {
-            jint* fds = env->GetIntArrayElements(fences, nullptr);
-            if (!fds) {
-                return;
+            jint inlineFds[4];
+            std::vector<jint> heapFds;
+            jint* fds = inlineFds;
+            if (static_cast<size_t>(len) > std::size(inlineFds)) {
+                heapFds.resize(len);
+                fds = heapFds.data();
             }
+            env->GetIntArrayRegion(fences, 0, len, fds);
             for (int i = 0; i < len; ++i) {
                 int fd = fds[i];
                 if (fd >= 0) {
@@ -532,15 +544,16 @@ Java_androidx_webgpu_GPUHardwareBufferWrapper_nativeBeginAccess(JNIEnv* env,
 
                     wgpu::SharedFence fence = wrapper->device.ImportSharedFence(&fenceDesc);
                     if (env->ExceptionCheck()) {
-                        env->ReleaseIntArrayElements(fences, fds, JNI_ABORT);
                         return;
                     }
                     if (fence) {
-                        importedFences.push_back(fence);
+                        if (importedFences.empty()) {
+                            importedFences.reserve(len);
+                        }
+                        importedFences.push_back(std::move(fence));
                     }
                 }
             }
-            env->ReleaseIntArrayElements(fences, fds, JNI_ABORT);
         }
     }
 
@@ -554,12 +567,7 @@ Java_androidx_webgpu_GPUHardwareBufferWrapper_nativeBeginAccess(JNIEnv* env,
     beginDesc.initialized = true;
 
     wgpu::SharedTextureMemoryVkImageLayoutBeginState beginLayout = {};
-    wgpu::AdapterInfo adapterInfo;
-    wrapper->device.GetAdapterInfo(&adapterInfo);
-    if (env->ExceptionCheck()) {
-        return;
-    }
-    if (adapterInfo.backendType == wgpu::BackendType::Vulkan) {
+    if (wrapper->isVulkan) {
         beginLayout.oldLayout = VK_IMAGE_LAYOUT_GENERAL;
         beginLayout.newLayout = VK_IMAGE_LAYOUT_GENERAL;
         beginDesc.nextInChain = &beginLayout;
@@ -585,12 +593,7 @@ JNIEXPORT jint JNICALL Java_androidx_webgpu_GPUHardwareBufferWrapper_nativeEndAc
 
     wgpu::SharedTextureMemoryEndAccessState endState = {};
     wgpu::SharedTextureMemoryVkImageLayoutEndState endLayout = {};
-    wgpu::AdapterInfo adapterInfo;
-    wrapper->device.GetAdapterInfo(&adapterInfo);
-    if (env->ExceptionCheck()) {
-        return -1;
-    }
-    if (adapterInfo.backendType == wgpu::BackendType::Vulkan) {
+    if (wrapper->isVulkan) {
         endLayout.oldLayout = VK_IMAGE_LAYOUT_GENERAL;
         endLayout.newLayout = VK_IMAGE_LAYOUT_GENERAL;
         endState.nextInChain = &endLayout;

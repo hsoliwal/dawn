@@ -138,7 +138,7 @@ REQUIRED_SUBMODULES = [
 # The D3D12 Agility SDK is an archive, not a git repository.
 AGILITY_SDK_PATH = 'third_party/agility-sdk/src'
 AGILITY_SDK_PACKAGE = 'chromium/third_party/agility-sdk'
-AGILITY_SDK_VERSION = 'version:2@1.722.0-preview'
+AGILITY_SDK_VERSION = 'version:2@1.621.0'
 
 # Mesa's Linux build uses these native binary packages rather than submodules.
 MESA_PACKAGES = [

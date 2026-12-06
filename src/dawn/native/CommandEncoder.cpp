@@ -1369,6 +1369,12 @@ ObjectType CommandEncoder::GetType() const {
 }
 
 void CommandEncoder::DestroyImpl(DestroyReason reason) {
+    mTopLevelBuffers.clear();
+    mTopLevelTextures.clear();
+    mUsedQuerySets.clear();
+    mTopLevelResourceTables.clear();
+    mUsedRenderPipelines.clear();
+    mUsedComputePipelines.clear();
     mEncodingContext.Destroy();
 }
 
@@ -1380,6 +1386,8 @@ CommandBufferResourceUsage CommandEncoder::AcquireResourceUsages() {
         std::move(mTopLevelTextures),
         std::move(mUsedQuerySets),
         std::move(mTopLevelResourceTables),
+        std::move(mUsedRenderPipelines),
+        std::move(mUsedComputePipelines),
     };
 }
 
@@ -1389,6 +1397,18 @@ CommandIterator CommandEncoder::AcquireCommands() {
 
 void CommandEncoder::TrackUsedQuerySet(QuerySetBase* querySet) {
     mUsedQuerySets.insert(querySet);
+}
+
+void CommandEncoder::TrackUsedRenderPipeline(RenderPipelineBase* pipeline) {
+    mUsedRenderPipelines.insert(pipeline);
+}
+
+void CommandEncoder::TrackUsedComputePipeline(ComputePipelineBase* pipeline) {
+    mUsedComputePipelines.insert(pipeline);
+}
+
+void CommandEncoder::TrackTopLevelBuffer(BufferBase* buffer) {
+    mTopLevelBuffers.insert(buffer);
 }
 
 ityp::vector<PassIndex, IndirectDrawMetadata> CommandEncoder::AcquireIndirectDrawMetadata() {
@@ -1936,7 +1956,7 @@ void CommandEncoder::APICopyBufferToTexture(const TexelCopyBufferInfo* source,
                                  source->buffer, dst.texture.Get());
                 return {};
             }
-            if (GetDevice()->IsToggleEnabled(Toggle::UseBlitForB2T) &&
+            if (UsesBufferToTextureBlit(GetDevice(), dst.texture->GetFormat().format) &&
                 IsBufferToTextureBlitSupported(source->buffer, dst, *copySize)) {
                 // This function might create new resources. Need to lock the Device.
                 // TODO(crbug.com/dawn/1618): In future, all temp resources should be created at
@@ -1949,18 +1969,16 @@ void CommandEncoder::APICopyBufferToTexture(const TexelCopyBufferInfo* source,
 
                 return {};
             }
-            if (NeedsBufferTextureCopySplitForOversizedRow(src, blockCopySize, blockInfo)) {
-                SplitCopyBufferToTextureForOversizedRow(allocator, src, dst, blockCopySize,
-                                                        blockInfo);
+            if (NeedsTempBufferForOversizedRowCopy(src, dst, blockCopySize, blockInfo)) {
+                // TODO(crbug.com/dawn/1618): Create temp resources at submit time so locking
+                // isn't needed here.
+                auto deviceGuard = GetDevice()->GetGuard();
+                DAWN_TRY(CopyBufferToTextureViaTempBufferForOversizedRow(this, allocator, src, dst,
+                                                                         blockCopySize, blockInfo));
                 return {};
             }
-
-            CopyBufferToTextureCmd* copy =
-                allocator->Allocate<CopyBufferToTextureCmd>(Command::CopyBufferToTexture);
-            copy->source = std::move(src);
-            copy->destination = std::move(dst);
-            copy->copySize = *copySize;
-
+            // Emit the copy, splitting into per-slice or per-row sub-copies if oversized.
+            SplitCopyBufferToTextureForOversizedRow(allocator, src, dst, blockCopySize, blockInfo);
             return {};
         },
         "encoding %s.CopyBufferToTexture(%s, %s, %s).", this, source->buffer, destination.texture,
@@ -2055,19 +2073,16 @@ void CommandEncoder::APICopyTextureToBuffer(const TexelCopyTextureInfo* sourceOr
                 return {};
             }
 
-            // Workaround to split copies with oversized rows into per-row copies.
-            if (NeedsBufferTextureCopySplitForOversizedRow(dst, blockCopySize, blockInfo)) {
-                SplitCopyTextureToBufferForOversizedRow(allocator, dst, src, blockCopySize,
-                                                        blockInfo);
+            if (NeedsTempBufferForOversizedRowCopy(dst, src, blockCopySize, blockInfo)) {
+                // TODO(crbug.com/dawn/1618): Create temp resources at submit time so locking
+                // isn't needed here.
+                auto deviceGuard = GetDevice()->GetGuard();
+                DAWN_TRY(CopyTextureToBufferViaTempBufferForOversizedRow(this, allocator, src, dst,
+                                                                         blockCopySize, blockInfo));
                 return {};
             }
-
-            CopyTextureToBufferCmd* t2b =
-                allocator->Allocate<CopyTextureToBufferCmd>(Command::CopyTextureToBuffer);
-            t2b->source = std::move(src);
-            t2b->destination = std::move(dst);
-            t2b->copySize = *copySize;
-
+            // Emit the copy, splitting into per-slice or per-row sub-copies if oversized.
+            SplitCopyTextureToBufferForOversizedRow(allocator, dst, src, blockCopySize, blockInfo);
             return {};
         },
         "encoding %s.CopyTextureToBuffer(%s, %s, %s).", this, source.texture, destination->buffer,

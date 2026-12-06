@@ -467,7 +467,7 @@ DAWN_INSTANTIATE_TEST(
 
     OpenGLBackend(),
     OpenGLESBackend(),
-    VulkanBackend({"vulkan_use_dynamic_rendering"}, {}),
+    VulkanBackend(),
     VulkanBackend({"vulkan_use_create_render_pass_2"}, {"vulkan_use_dynamic_rendering"}),
     VulkanBackend({}, {"vulkan_use_create_render_pass_2", "vulkan_use_dynamic_rendering"}),
     WebGPUBackend());
@@ -577,7 +577,7 @@ TEST_P(RenderPassRenderAreaTest, ClipsClearNonAligned) {
 }
 
 DAWN_INSTANTIATE_TEST(RenderPassRenderAreaTest,
-                      VulkanBackend({"vulkan_use_dynamic_rendering"}, {}),
+                      VulkanBackend(),
                       VulkanBackend({}, {"vulkan_use_dynamic_rendering"}));
 
 class RenderPassTestWithUndefinedLoadStoreOp : public RenderPassTest {

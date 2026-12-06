@@ -169,8 +169,7 @@ class BufferTest {
    */
   @MediumTest
   @Test
-  // b/537525245: API 37 emulator software rendering uses the Null backend (emulator-only).
-  @ApiRequirement(minApi = EMULATOR_TESTS_MIN_API_LEVEL, maxApi = 36, onlySkipOnEmulator = true)
+  @ApiRequirement(minApi = EMULATOR_TESTS_MIN_API_LEVEL, onlySkipOnEmulator = true)
   fun testWriteAndReadBuffer() {
     runBlocking {
       val unused = webGpu.execute {
@@ -212,9 +211,9 @@ class BufferTest {
         gpuReadBuffer.mapAndAwait(mode = MapMode.Read, size = bufferSize, offset = 0)
 
         val arrayBuffer = gpuReadBuffer.getConstMappedRange(size = bufferSize).asFloatBuffer()
-        gpuReadBuffer.unmap()
         val floatArray = FloatArray(arrayBuffer.remaining())
         arrayBuffer.get(floatArray)
+        gpuReadBuffer.unmap()
         val delta = 0.00001f // Define an acceptable tolerance
         assertArrayEquals(
           "The GPU data does not match the original CPU data.",
@@ -344,6 +343,7 @@ class BufferTest {
           buffer.unmap()
 
           assertEquals(bufferSize, byteBuffer.capacity().toLong())
+          assertEquals(ByteOrder.LITTLE_ENDIAN, byteBuffer.order())
         }
       }
     }
@@ -369,6 +369,7 @@ class BufferTest {
 
           val expectedSize = bufferSize - offset
           assertEquals(expectedSize, byteBuffer.capacity().toLong())
+          assertEquals(ByteOrder.LITTLE_ENDIAN, byteBuffer.order())
         }
       }
     }
@@ -393,6 +394,7 @@ class BufferTest {
           buffer.unmap()
 
           assertEquals(size, byteBuffer.capacity().toLong())
+          assertEquals(ByteOrder.LITTLE_ENDIAN, byteBuffer.order())
         }
       }
     }
@@ -415,6 +417,7 @@ class BufferTest {
           buffer.unmap()
 
           assertEquals(bufferSize, byteBuffer.capacity().toLong())
+          assertEquals(ByteOrder.LITTLE_ENDIAN, byteBuffer.order())
         }
       }
     }
@@ -440,6 +443,35 @@ class BufferTest {
 
           val expectedSize = bufferSize - offset
           assertEquals(expectedSize, byteBuffer.capacity().toLong())
+          assertEquals(ByteOrder.LITTLE_ENDIAN, byteBuffer.order())
+        }
+      }
+    }
+  }
+
+  @SmallTest
+  @Test
+  fun nonDirectByteBufferThrowsIllegalArgumentException() {
+    runBlocking {
+      webGpu.execute<Unit> {
+        val heapBuffer = ByteBuffer.allocate(16)
+        device.createBuffer(
+          GPUBufferDescriptor(
+            usage = BufferUsage.CopyDst,
+            size = 16,
+            mappedAtCreation = true
+          )
+        ).use { buffer ->
+          assertThrows(IllegalArgumentException::class.java) {
+            buffer.writeMappedRange(0, heapBuffer)
+          }
+          assertThrows(IllegalArgumentException::class.java) {
+            buffer.readMappedRange(0, heapBuffer)
+          }
+          buffer.unmap()
+          assertThrows(IllegalArgumentException::class.java) {
+            device.getQueue().writeBuffer(buffer, 0, heapBuffer)
+          }
         }
       }
     }

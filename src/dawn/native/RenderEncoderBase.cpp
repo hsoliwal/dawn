@@ -548,8 +548,8 @@ void RenderEncoderBase::APIMultiDrawIndexedIndirect(BufferBase* indirectBuffer,
         indirectOffset, maxDrawCount, drawCountBuffer, drawCountBufferOffset);
 }
 
-void RenderEncoderBase::APISetPipeline(RenderPipelineBase* pipeline) {
-    mEncodingContext->TryEncode(
+bool RenderEncoderBase::SetPipelineCommon(RenderPipelineBase* pipeline) {
+    return mEncodingContext->TryEncode(
         this,
         [&](CommandAllocator* allocator) -> MaybeValError {
             if (IsValidationEnabled()) {

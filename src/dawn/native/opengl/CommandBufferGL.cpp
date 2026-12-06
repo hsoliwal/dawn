@@ -28,6 +28,7 @@
 #include "src/dawn/native/opengl/CommandBufferGL.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <cstring>
 #include <utility>
 #include <vector>
@@ -898,9 +899,38 @@ MaybeError CommandBuffer::RecordCommands(const OpenGLFunctions& gl) {
                     checked_cast<uint32_t>(blockInfo.ToBytes(src.blocksPerRow));
                 dataLayout.rowsPerImage = dchecked_cast<uint32_t>(src.rowsPerImage);
 
-                DAWN_TRY(DoTexSubImage(gl, dst, reinterpret_cast<void*>(src.offset), dataLayout,
-                                       copy->copySize.ToExtent3D()));
-                DAWN_GL_TRY(gl, BindBuffer(GL_PIXEL_UNPACK_BUFFER, 0));
+                if (NeedsBGRASwizzleForUpload(texture)) {
+                    // Copies that can't use Toggle::UseBlitForBGRA8UnormB2T (e.g. to 1D textures)
+                    // read the buffer back to swizzle the texel data on the CPU.
+                    const Extent3D copySize = copy->copySize.ToExtent3D();
+                    const size_t size = checked_cast<size_t>(
+                        (uint64_t{copySize.depthOrArrayLayers - 1} * dataLayout.rowsPerImage +
+                         (copySize.height - 1)) *
+                            dataLayout.bytesPerRow +
+                        uint64_t{copySize.width} * 4u);
+                    void* mappedPointer = DAWN_GL_TRY(
+                        gl,
+                        MapBufferRange(GL_PIXEL_UNPACK_BUFFER, checked_cast<GLintptr>(src.offset),
+                                       checked_cast<GLsizeiptr>(size), GL_MAP_READ_BIT));
+                    DAWN_UNRECOVERABLE_ERROR_IF(mappedPointer == nullptr,
+                                                "Failed to map %s to swizzle bgra8unorm data.",
+                                                buffer);
+                    const auto* mappedBytes = static_cast<const std::byte*>(mappedPointer);
+                    // SAFETY: A successful call to glMapBufferRange returns a pointer to `size`
+                    // bytes of data.
+                    Span<const std::byte> mapped = DAWN_UNSAFE_BUFFERS({mappedBytes, size});
+                    std::vector<std::byte> data(mapped.begin(), mapped.end());
+                    DAWN_GL_TRY(gl, UnmapBuffer(GL_PIXEL_UNPACK_BUFFER));
+                    DAWN_GL_TRY(gl, BindBuffer(GL_PIXEL_UNPACK_BUFFER, 0));
+
+                    SwizzleBGRA8Texels(data, dataLayout, copySize);
+                    DAWN_TRY(DoTexSubImage(gl, dst, data.data(), dataLayout, copy->copySize));
+                } else {
+                    DAWN_TRY(DoTexSubImage(
+                        gl, dst, reinterpret_cast<const void*>(checked_cast<uintptr_t>(src.offset)),
+                        dataLayout, copy->copySize));
+                    DAWN_GL_TRY(gl, BindBuffer(GL_PIXEL_UNPACK_BUFFER, 0));
+                }
 
                 buffer->TrackUsage();
                 break;
@@ -974,7 +1004,7 @@ MaybeError CommandBuffer::RecordCommands(const OpenGLFunctions& gl) {
                         DAWN_UNREACHABLE();
                 }
 
-                uint8_t* offset = reinterpret_cast<uint8_t*>(static_cast<uintptr_t>(dst.offset));
+                const uintptr_t baseOffset = checked_cast<uintptr_t>(dst.offset);
                 switch (texture->GetDimension()) {
                     case wgpu::TextureDimension::Undefined:
                         DAWN_UNREACHABLE();
@@ -986,11 +1016,12 @@ MaybeError CommandBuffer::RecordCommands(const OpenGLFunctions& gl) {
                                                 GL_READ_FRAMEBUFFER, glAttachment, target,
                                                 texture->GetTextureHandle(), src.mipLevel));
                             DAWN_TRY(CheckFramebufferComplete(gl, GL_READ_FRAMEBUFFER));
-                            DAWN_GL_TRY(gl, ReadPixels(dchecked_cast<uint32_t>(src.origin.x),
-                                                       dchecked_cast<uint32_t>(src.origin.y),
-                                                       dchecked_cast<uint32_t>(copySize.width),
-                                                       dchecked_cast<uint32_t>(copySize.height),
-                                                       glFormat, glType, offset));
+                            DAWN_GL_TRY(
+                                gl, ReadPixels(dchecked_cast<uint32_t>(src.origin.x),
+                                               dchecked_cast<uint32_t>(src.origin.y),
+                                               dchecked_cast<uint32_t>(copySize.width),
+                                               dchecked_cast<uint32_t>(copySize.height), glFormat,
+                                               glType, reinterpret_cast<void*>(baseOffset)));
                             break;
                         } else if (target == GL_TEXTURE_CUBE_MAP) {
                             DAWN_ASSERT(texture->GetArrayLayers() == 6);
@@ -1051,12 +1082,15 @@ MaybeError CommandBuffer::RecordCommands(const OpenGLFunctions& gl) {
                                                                      texture->GetTextureHandle(),
                                                                      src.mipLevel));
                                 DAWN_TRY(CheckFramebufferComplete(gl, GL_READ_FRAMEBUFFER));
+                                const uintptr_t offset =
+                                    baseOffset + checked_cast<uintptr_t>(static_cast<uint64_t>(z) *
+                                                                         bytesPerImage);
                                 DAWN_GL_TRY(gl, ReadPixels(dchecked_cast<uint32_t>(src.origin.x),
                                                            dchecked_cast<uint32_t>(src.origin.y),
                                                            dchecked_cast<uint32_t>(copySize.width),
                                                            dchecked_cast<uint32_t>(copySize.height),
-                                                           glFormat, glType, offset));
-                                DAWN_UNSAFE_TODO(offset += bytesPerImage);
+                                                           glFormat, glType,
+                                                           reinterpret_cast<void*>(offset)));
                             }
                             break;
                         }
@@ -1073,13 +1107,15 @@ MaybeError CommandBuffer::RecordCommands(const OpenGLFunctions& gl) {
                                                 texture->GetTextureHandle(), src.mipLevel,
                                                 dchecked_cast<uint32_t>(src.origin.z + z)));
                             DAWN_TRY(CheckFramebufferComplete(gl, GL_READ_FRAMEBUFFER));
-                            DAWN_GL_TRY(gl, ReadPixels(dchecked_cast<uint32_t>(src.origin.x),
-                                                       dchecked_cast<uint32_t>(src.origin.y),
-                                                       dchecked_cast<uint32_t>(copySize.width),
-                                                       dchecked_cast<uint32_t>(copySize.height),
-                                                       glFormat, glType, offset));
-
-                            DAWN_UNSAFE_TODO(offset += bytesPerImage);
+                            const uintptr_t offset =
+                                baseOffset +
+                                checked_cast<uintptr_t>(static_cast<uint64_t>(z) * bytesPerImage);
+                            DAWN_GL_TRY(
+                                gl, ReadPixels(dchecked_cast<uint32_t>(src.origin.x),
+                                               dchecked_cast<uint32_t>(src.origin.y),
+                                               dchecked_cast<uint32_t>(copySize.width),
+                                               dchecked_cast<uint32_t>(copySize.height), glFormat,
+                                               glType, reinterpret_cast<void*>(offset)));
                         }
                         break;
                     }
@@ -1749,6 +1785,29 @@ MaybeError CommandBuffer::RecordRenderPass(BeginRenderPassCmd* renderPass,
     DAWN_UNREACHABLE();
 }
 
+bool NeedsBGRASwizzleForUpload(const TextureBase* texture) {
+    return texture->GetFormat().format == wgpu::TextureFormat::BGRA8Unorm &&
+           ToBackend(texture)->GetGLFormat().format == GL_RGBA;
+}
+
+void SwizzleBGRA8Texels(Span<std::byte> data,
+                        const TexelCopyBufferLayout& dataLayout,
+                        const Extent3D& copySize) {
+    const uint64_t bytesPerImage =
+        static_cast<uint64_t>(dataLayout.rowsPerImage) * dataLayout.bytesPerRow;
+    for (uint32_t z = 0; z < copySize.depthOrArrayLayers; ++z) {
+        for (uint32_t y = 0; y < copySize.height; ++y) {
+            const uint64_t rowOffset = dataLayout.offset + z * bytesPerImage +
+                                       static_cast<uint64_t>(y) * dataLayout.bytesPerRow;
+            Span<std::byte> row =
+                data.subspan(checked_cast<size_t>(rowOffset), size_t{copySize.width} * 4u);
+            for (size_t i = 0; i < row.size(); i += 4) {
+                std::swap(row[i], row[i + 2]);
+            }
+        }
+    }
+}
+
 MaybeError DoTexSubImage(const OpenGLFunctions& gl,
                          const TextureCopy& destination,
                          const void* data,
@@ -1758,7 +1817,13 @@ MaybeError DoTexSubImage(const OpenGLFunctions& gl,
 
     const GLFormat& format = texture->GetGLFormat();
     GLenum target = texture->GetGLTarget();
-    data = DAWN_UNSAFE_TODO(static_cast<const uint8_t*>(data) + dataLayout.offset);
+    // |data| may be either a host pointer (WriteTexture / ClearTexture) or a PBO byte offset
+    // starting at 0 (CopyBufferToTexture / CopyFromStagingToTexture). Callers validate that
+    // dataLayout.offset and the copied range fit within the source buffer or host data. Use
+    // uintptr_t arithmetic so advancing from a 0 PBO offset does not trigger UBSan
+    // nullptr-plus-offset undefined behavior.
+    const uintptr_t dataAddr =
+        reinterpret_cast<uintptr_t>(data) + checked_cast<uintptr_t>(dataLayout.offset);
     DAWN_GL_TRY(gl, ActiveTexture(GL_TEXTURE0));
     DAWN_GL_TRY(gl, BindTexture(target, texture->GetTextureHandle()));
     const TypedTexelBlockInfo& blockInfo = GetBlockInfo(destination);
@@ -1769,7 +1834,12 @@ MaybeError DoTexSubImage(const OpenGLFunctions& gl,
     // Note: bytesPerRow is not necessarily a multiple of block size because WriteTexture is
     // directly implemented by the GL backend and doesn't have alignment constraints for
     // bytesPerRow.
-    const uint64_t bytesPerRow = dataLayout.bytesPerRow;
+    const uintptr_t bytesPerRow = checked_cast<uintptr_t>(dataLayout.bytesPerRow);
+    // Multiply before checked_cast<uintptr_t> so single-slice copies (slice == 0) with an unused
+    // large rowsPerImage cannot fail checked_cast on 32-bit platforms.
+    auto GetSliceAddress = [dataAddr, bytesPerImage](TexelCount slice) -> uintptr_t {
+        return dataAddr + checked_cast<uintptr_t>(static_cast<uint64_t>(slice) * bytesPerImage);
+    };
 
     TexelCount x = destination.origin.x;
     TexelCount y = destination.origin.y;
@@ -1811,10 +1881,10 @@ MaybeError DoTexSubImage(const OpenGLFunctions& gl,
                                     target, destination.mipLevel, dchecked_cast<uint32_t>(x),
                                     dchecked_cast<uint32_t>(y), dchecked_cast<uint32_t>(width),
                                     dchecked_cast<uint32_t>(height), format.internalFormat,
-                                    checked_cast<GLsizei>(imageSize), data));
+                                    checked_cast<GLsizei>(imageSize),
+                                    reinterpret_cast<const void*>(dataAddr)));
             } else if (target == GL_TEXTURE_CUBE_MAP) {
                 DAWN_ASSERT(texture->GetArrayLayers() == 6);
-                const uint8_t* pointer = static_cast<const uint8_t*>(data);
                 TexelCount baseLayer = destination.origin.z;
                 for (TexelCount l{0u}; l < copySize.depthOrArrayLayers; ++l) {
                     GLenum cubeMapTarget =
@@ -1824,8 +1894,8 @@ MaybeError DoTexSubImage(const OpenGLFunctions& gl,
                                     cubeMapTarget, destination.mipLevel, dchecked_cast<uint32_t>(x),
                                     dchecked_cast<uint32_t>(y), dchecked_cast<uint32_t>(width),
                                     dchecked_cast<uint32_t>(height), format.internalFormat,
-                                    checked_cast<GLsizei>(imageSize), pointer));
-                    DAWN_UNSAFE_TODO(pointer += bytesPerImage);
+                                    checked_cast<GLsizei>(imageSize),
+                                    reinterpret_cast<const void*>(GetSliceAddress(l))));
                 }
             } else {
                 DAWN_GL_TRY(
@@ -1837,7 +1907,8 @@ MaybeError DoTexSubImage(const OpenGLFunctions& gl,
                                     dchecked_cast<uint32_t>(y), dchecked_cast<uint32_t>(z),
                                     dchecked_cast<uint32_t>(width), dchecked_cast<uint32_t>(height),
                                     dchecked_cast<uint32_t>(copySize.depthOrArrayLayers),
-                                    format.internalFormat, checked_cast<GLsizei>(imageSize), data));
+                                    format.internalFormat, checked_cast<GLsizei>(imageSize),
+                                    reinterpret_cast<const void*>(dataAddr)));
                 DAWN_GL_TRY(gl, PixelStorei(GL_UNPACK_IMAGE_HEIGHT, 0));
             }
 
@@ -1848,45 +1919,43 @@ MaybeError DoTexSubImage(const OpenGLFunctions& gl,
             DAWN_GL_TRY(gl, PixelStorei(GL_UNPACK_COMPRESSED_BLOCK_DEPTH, 0));
         } else {
             if (target == GL_TEXTURE_2D) {
-                const uint8_t* d = static_cast<const uint8_t*>(data);
+                uintptr_t d = dataAddr;
 
                 for (; y < destination.origin.y + copySize.height; y += blockInfo.height) {
                     TexelCount height = std::min(blockInfo.height, virtSize.height - y);
-                    DAWN_GL_TRY(gl, CompressedTexSubImage2D(
-                                        target, destination.mipLevel, dchecked_cast<uint32_t>(x),
-                                        dchecked_cast<uint32_t>(y), dchecked_cast<uint32_t>(width),
-                                        dchecked_cast<uint32_t>(height), format.internalFormat,
-                                        checked_cast<GLsizei>(rowSize), d));
-                    DAWN_UNSAFE_TODO(d += bytesPerRow);
+                    DAWN_GL_TRY(
+                        gl, CompressedTexSubImage2D(
+                                target, destination.mipLevel, dchecked_cast<uint32_t>(x),
+                                dchecked_cast<uint32_t>(y), dchecked_cast<uint32_t>(width),
+                                dchecked_cast<uint32_t>(height), format.internalFormat,
+                                checked_cast<GLsizei>(rowSize), reinterpret_cast<const void*>(d)));
+                    d += bytesPerRow;
                 }
             } else if (target == GL_TEXTURE_CUBE_MAP) {
                 DAWN_ASSERT(texture->GetArrayLayers() == 6);
-                const uint8_t* pointer = static_cast<const uint8_t*>(data);
                 TexelCount baseLayer = destination.origin.z;
                 for (TexelCount l{0u}; l < copySize.depthOrArrayLayers; ++l) {
-                    const uint8_t* d =
-                        DAWN_UNSAFE_TODO(pointer + dchecked_cast<uint32_t>(l)) * bytesPerImage;
+                    uintptr_t d = GetSliceAddress(l);
                     GLenum cubeMapTarget =
                         GL_TEXTURE_CUBE_MAP_POSITIVE_X + dchecked_cast<uint32_t>(baseLayer + l);
                     for (y = destination.origin.y; y < destination.origin.y + copySize.height;
                          y += blockInfo.height) {
                         TexelCount height = std::min(blockInfo.height, virtSize.height - y);
                         DAWN_GL_TRY(
-                            gl, CompressedTexSubImage2D(
-                                    cubeMapTarget, destination.mipLevel, dchecked_cast<uint32_t>(x),
-                                    dchecked_cast<uint32_t>(y), dchecked_cast<uint32_t>(width),
-                                    dchecked_cast<uint32_t>(height), format.internalFormat,
-                                    checked_cast<GLsizei>(rowSize), d));
-                        DAWN_UNSAFE_TODO(d += bytesPerRow);
+                            gl,
+                            CompressedTexSubImage2D(
+                                cubeMapTarget, destination.mipLevel, dchecked_cast<uint32_t>(x),
+                                dchecked_cast<uint32_t>(y), dchecked_cast<uint32_t>(width),
+                                dchecked_cast<uint32_t>(height), format.internalFormat,
+                                checked_cast<GLsizei>(rowSize), reinterpret_cast<const void*>(d)));
+                        d += bytesPerRow;
                     }
                 }
             } else {
                 DAWN_ASSERT(target == GL_TEXTURE_3D || target == GL_TEXTURE_2D_ARRAY ||
                             target == GL_TEXTURE_CUBE_MAP_ARRAY);
-                const uint8_t* slice = static_cast<const uint8_t*>(data);
-
-                for (; z < destination.origin.z + copySize.depthOrArrayLayers; ++z) {
-                    const uint8_t* d = slice;
+                for (TexelCount l{0u}; l < copySize.depthOrArrayLayers; ++l) {
+                    uintptr_t d = GetSliceAddress(l);
 
                     for (y = destination.origin.y; y < destination.origin.y + copySize.height;
                          y += blockInfo.height) {
@@ -1894,13 +1963,12 @@ MaybeError DoTexSubImage(const OpenGLFunctions& gl,
                         DAWN_GL_TRY(
                             gl, CompressedTexSubImage3D(
                                     target, destination.mipLevel, dchecked_cast<uint32_t>(x),
-                                    dchecked_cast<uint32_t>(y), dchecked_cast<uint32_t>(z),
+                                    dchecked_cast<uint32_t>(y), dchecked_cast<uint32_t>(z + l),
                                     dchecked_cast<uint32_t>(width), dchecked_cast<uint32_t>(height),
-                                    1, format.internalFormat, checked_cast<GLsizei>(rowSize), d));
-                        DAWN_UNSAFE_TODO(d += bytesPerRow);
+                                    1, format.internalFormat, checked_cast<GLsizei>(rowSize),
+                                    reinterpret_cast<const void*>(d)));
+                        d += bytesPerRow;
                     }
-
-                    DAWN_UNSAFE_TODO(slice += bytesPerImage);
                 }
             }
         }
@@ -1926,21 +1994,19 @@ MaybeError DoTexSubImage(const OpenGLFunctions& gl,
                     gl, TexSubImage2D(target, destination.mipLevel, dchecked_cast<uint32_t>(x),
                                       dchecked_cast<uint32_t>(y), dchecked_cast<uint32_t>(width),
                                       dchecked_cast<uint32_t>(height), adjustedFormat, format.type,
-                                      data));
+                                      reinterpret_cast<const void*>(dataAddr)));
             } else if (target == GL_TEXTURE_CUBE_MAP) {
                 DAWN_ASSERT(texture->GetArrayLayers() == 6);
-                const uint8_t* pointer = static_cast<const uint8_t*>(data);
                 TexelCount baseLayer = destination.origin.z;
                 for (TexelCount l{0u}; l < copySize.depthOrArrayLayers; ++l) {
                     GLenum cubeMapTarget =
                         GL_TEXTURE_CUBE_MAP_POSITIVE_X + dchecked_cast<uint32_t>(baseLayer + l);
-                    DAWN_GL_TRY(
-                        gl, TexSubImage2D(cubeMapTarget, destination.mipLevel,
-                                          dchecked_cast<uint32_t>(x), dchecked_cast<uint32_t>(y),
-                                          dchecked_cast<uint32_t>(width),
-                                          dchecked_cast<uint32_t>(height), adjustedFormat,
-                                          format.type, pointer));
-                    DAWN_UNSAFE_TODO(pointer += bytesPerImage);
+                    DAWN_GL_TRY(gl,
+                                TexSubImage2D(
+                                    cubeMapTarget, destination.mipLevel, dchecked_cast<uint32_t>(x),
+                                    dchecked_cast<uint32_t>(y), dchecked_cast<uint32_t>(width),
+                                    dchecked_cast<uint32_t>(height), adjustedFormat, format.type,
+                                    reinterpret_cast<const void*>(GetSliceAddress(l))));
                 }
             } else {
                 DAWN_ASSERT(target == GL_TEXTURE_3D || target == GL_TEXTURE_2D_ARRAY ||
@@ -1949,60 +2015,58 @@ MaybeError DoTexSubImage(const OpenGLFunctions& gl,
                     gl,
                     PixelStorei(GL_UNPACK_IMAGE_HEIGHT,
                                 dchecked_cast<uint32_t>(blockInfo.ToTexelHeight(rowsPerImage))));
-                DAWN_GL_TRY(gl, TexSubImage3D(
-                                    target, destination.mipLevel, dchecked_cast<uint32_t>(x),
-                                    dchecked_cast<uint32_t>(y), dchecked_cast<uint32_t>(z),
-                                    dchecked_cast<uint32_t>(width), dchecked_cast<uint32_t>(height),
-                                    dchecked_cast<uint32_t>(copySize.depthOrArrayLayers),
-                                    adjustedFormat, format.type, data));
+                DAWN_GL_TRY(
+                    gl, TexSubImage3D(
+                            target, destination.mipLevel, dchecked_cast<uint32_t>(x),
+                            dchecked_cast<uint32_t>(y), dchecked_cast<uint32_t>(z),
+                            dchecked_cast<uint32_t>(width), dchecked_cast<uint32_t>(height),
+                            dchecked_cast<uint32_t>(copySize.depthOrArrayLayers), adjustedFormat,
+                            format.type, reinterpret_cast<const void*>(dataAddr)));
                 DAWN_GL_TRY(gl, PixelStorei(GL_UNPACK_IMAGE_HEIGHT, 0));
             }
             DAWN_GL_TRY(gl, PixelStorei(GL_UNPACK_ROW_LENGTH, 0));
             DAWN_GL_TRY(gl, PixelStorei(GL_UNPACK_ALIGNMENT, 4));  // Reset to default
         } else {
             if (target == GL_TEXTURE_2D) {
-                const uint8_t* d = static_cast<const uint8_t*>(data);
+                uintptr_t d = dataAddr;
                 for (; y < destination.origin.y + height; ++y) {
-                    DAWN_GL_TRY(gl, TexSubImage2D(
-                                        target, destination.mipLevel, dchecked_cast<uint32_t>(x),
-                                        dchecked_cast<uint32_t>(y), dchecked_cast<uint32_t>(width),
-                                        1, adjustedFormat, format.type, d));
-                    DAWN_UNSAFE_TODO(d += bytesPerRow);
+                    DAWN_GL_TRY(
+                        gl, TexSubImage2D(target, destination.mipLevel, dchecked_cast<uint32_t>(x),
+                                          dchecked_cast<uint32_t>(y),
+                                          dchecked_cast<uint32_t>(width), 1, adjustedFormat,
+                                          format.type, reinterpret_cast<const void*>(d)));
+                    d += bytesPerRow;
                 }
             } else if (target == GL_TEXTURE_CUBE_MAP) {
                 DAWN_ASSERT(texture->GetArrayLayers() == 6);
-                const uint8_t* pointer = static_cast<const uint8_t*>(data);
                 TexelCount baseLayer = destination.origin.z;
                 for (TexelCount l{0u}; l < copySize.depthOrArrayLayers; ++l) {
-                    const uint8_t* d = pointer;
+                    uintptr_t d = GetSliceAddress(l);
                     GLenum cubeMapTarget =
                         GL_TEXTURE_CUBE_MAP_POSITIVE_X + dchecked_cast<uint32_t>(baseLayer + l);
                     for (y = destination.origin.y; y < destination.origin.y + height; ++y) {
-                        DAWN_GL_TRY(gl, TexSubImage2D(cubeMapTarget, destination.mipLevel,
-                                                      dchecked_cast<uint32_t>(x),
-                                                      dchecked_cast<uint32_t>(y),
-                                                      dchecked_cast<uint32_t>(width), 1,
-                                                      adjustedFormat, format.type, d));
-                        DAWN_UNSAFE_TODO(d += bytesPerRow);
+                        DAWN_GL_TRY(
+                            gl, TexSubImage2D(
+                                    cubeMapTarget, destination.mipLevel, dchecked_cast<uint32_t>(x),
+                                    dchecked_cast<uint32_t>(y), dchecked_cast<uint32_t>(width), 1,
+                                    adjustedFormat, format.type, reinterpret_cast<const void*>(d)));
+                        d += bytesPerRow;
                     }
-                    DAWN_UNSAFE_TODO(pointer += bytesPerImage);
                 }
             } else {
                 DAWN_ASSERT(target == GL_TEXTURE_3D || target == GL_TEXTURE_2D_ARRAY ||
                             target == GL_TEXTURE_CUBE_MAP_ARRAY);
-                const uint8_t* slice = static_cast<const uint8_t*>(data);
-                for (; z < destination.origin.z + copySize.depthOrArrayLayers; ++z) {
-                    const uint8_t* d = slice;
+                for (TexelCount l{0u}; l < copySize.depthOrArrayLayers; ++l) {
+                    uintptr_t d = GetSliceAddress(l);
                     for (y = destination.origin.y; y < destination.origin.y + height; ++y) {
-                        DAWN_GL_TRY(
-                            gl,
-                            TexSubImage3D(target, destination.mipLevel, dchecked_cast<uint32_t>(x),
-                                          dchecked_cast<uint32_t>(y), dchecked_cast<uint32_t>(z),
-                                          dchecked_cast<uint32_t>(width), 1, 1, adjustedFormat,
-                                          format.type, d));
-                        DAWN_UNSAFE_TODO(d += bytesPerRow);
+                        DAWN_GL_TRY(gl,
+                                    TexSubImage3D(
+                                        target, destination.mipLevel, dchecked_cast<uint32_t>(x),
+                                        dchecked_cast<uint32_t>(y), dchecked_cast<uint32_t>(z + l),
+                                        dchecked_cast<uint32_t>(width), 1, 1, adjustedFormat,
+                                        format.type, reinterpret_cast<const void*>(d)));
+                        d += bytesPerRow;
                     }
-                    DAWN_UNSAFE_TODO(slice += bytesPerImage);
                 }
             }
         }

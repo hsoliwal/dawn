@@ -31,6 +31,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <string>
 #include <utility>
@@ -200,6 +201,9 @@ class Printer : public tint::TextGenerator {
 
     /// The buffer holding preamble text
     TextBuffer preamble_buffer_;
+
+    /// String name used to store the value of I32_MIN
+    std::string fxc_i32_min_name_;
 
     /// A hashmap of object to name.
     Hashmap<const CastableBase*, std::string, 32> names_;
@@ -409,8 +413,16 @@ class Printer : public tint::TextGenerator {
         }
     }
 
-    void EmitIndexAccess(StringStream& out, const core::ir::Value* index, uint32_t count) {
+    void EmitIndexAccess(StringStream& out,
+                         const core::ir::Value* result,
+                         const core::ir::Value* index,
+                         uint32_t count) {
         out << "[";
+
+        if (result->IsNonUniform()) {
+            out << "NonUniformResourceIndex(";
+        }
+
         if (auto* cnst = index->As<core::ir::Constant>()) {
             // Clamping for when robustness is disabled
             bool is_neg =
@@ -425,6 +437,10 @@ class Printer : public tint::TextGenerator {
             }
         } else {
             EmitValue(out, index);
+        }
+
+        if (result->IsNonUniform()) {
+            out << ")";
         }
         out << "]";
     }
@@ -1114,7 +1130,7 @@ class Printer : public tint::TextGenerator {
                 },
                 [&](Default) {
                     auto elements = current_type->Elements();
-                    EmitIndexAccess(out, index, elements.count);
+                    EmitIndexAccess(out, a->Result(), index, elements.count);
                     current_type = elements.type;
                 });
         }
@@ -2015,6 +2031,16 @@ class Printer : public tint::TextGenerator {
     }
 
     void PrintI32(StringStream& out, int32_t value) {
+        if (options_.compiler == Options::Compiler::kFXC &&
+            value == std::numeric_limits<int32_t>::min()) {
+            if (fxc_i32_min_name_.empty()) {
+                fxc_i32_min_name_ = UniqueIdentifier("tint_fxc_i32_min");
+                Line(&preamble_buffer_)
+                    << "static const int " << fxc_i32_min_name_ << " = (-2147483647 - 1);";
+            }
+            out << fxc_i32_min_name_;
+            return;
+        }
         // TODO(crbug.com/368092875): DXC workaround: unless we compile with '-HV 202x', constant
         // signed integral values are interpreted 64-bit ints. Apart from this not matching our
         // intent, there are bugs in DXC when handling 64-bit integer splats. Always emit as a

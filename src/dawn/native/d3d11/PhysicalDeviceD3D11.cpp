@@ -184,6 +184,7 @@ void PhysicalDevice::InitializeSupportedFeaturesImpl() {
     EnableFeature(Feature::SharedTextureMemoryD3D11Texture2D);
     EnableFeature(Feature::SharedTextureMemoryDXGISharedHandle);
     EnableFeature(Feature::SharedTextureMemoryDXGIY410);
+    EnableFeature(Feature::SharedTextureMemoryDXGIY210);
 
     if (mDeviceInfo.supportsMonitoredFence || mDeviceInfo.supportsNonMonitoredFence) {
         EnableFeature(Feature::SharedFenceDXGISharedHandle);
@@ -287,7 +288,12 @@ MaybeError PhysicalDevice::InitializeSupportedLimitsImpl(CombinedLimits* limits)
         // guaranteed 2^31 bytes.
         limits->v1.maxStorageBufferBindingSize = 1 << 28;
     } else {
-        limits->v1.maxStorageBufferBindingSize = kAssumedMaxBufferSize;
+        // D3D11 raw buffer reads fail at 2 GiB (0x80000000), including on Microsoft's WARP
+        // reference implementation and NVIDIA. Cap all D3D11 adapters to 2 GiB - 4 (0x7FFFFFFC),
+        // the largest 4-byte-aligned signed 32-bit byte size, which already matches the 2 GiB - 4
+        // WebGPU limit tier. See https://crbug.com/590802695.
+        constexpr uint64_t k2GiBMinus4 = 0x80000000u - 4;
+        limits->v1.maxStorageBufferBindingSize = std::min(kAssumedMaxBufferSize, k2GiBMinus4);
     }
 
     // D3D11 has no documented limit on the buffer size.
@@ -380,6 +386,8 @@ void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platfor
     deviceToggles->Default(
         Toggle::EnableIntegerRangeAnalysisInRobustness,
         platform->IsFeatureEnabled(platform::Features::kWebGPUEnableRangeAnalysisForRobustness));
+
+    deviceToggles->Default(Toggle::BackendPipelineDeferredCreation, true);
 }
 
 ResultOrError<Ref<DeviceBase>> PhysicalDevice::CreateDeviceImpl(

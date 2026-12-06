@@ -306,6 +306,14 @@ PhysicalDevice::PhysicalDevice(InstanceBase* instance,
     mAdapterType = wgpu::AdapterType::IntegratedGPU;
     const char* systemName = "iOS ";
 #elif DAWN_PLATFORM_IS(MACOS)
+    // Note MTLDevices are process singletons, so this affects global state. If someone else in the
+    // same process enabled shouldMaximizeConcurrentCompilation, we won't disable it.
+    if (instance->GetTogglesState().IsEnabled(Toggle::MetalMaximizeConcurrentCompilation)) {
+        if (@available(macOS 13.3, *)) {
+            (*mDevice).shouldMaximizeConcurrentCompilation = YES;
+        }
+    }
+
     if ([*mDevice hasUnifiedMemory]) {
         mAdapterType = wgpu::AdapterType::IntegratedGPU;
     } else {
@@ -425,7 +433,9 @@ void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platfor
         // TODO(crbug.com/dawn/342): Investigate emulation -- possibly expensive.
         deviceToggles->Default(Toggle::MetalDisableSamplerCompare, !haveSamplerCompare);
 
-        // TODO(crbug.com/363031535): Enable by default when possible
+        // TODO(crbug.com/363031535): Enable by default when possible.
+        // IMPORTANT: When changing this, update DawnTest: either invert the secondary
+        // AdapterTestParam, or just get rid of it entirely.
         deviceToggles->Default(Toggle::MetalUseArgumentBuffers, false);
 
         bool haveBaseVertexBaseInstance = true;
@@ -549,8 +559,9 @@ void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platfor
         deviceToggles->Default(Toggle::UseBlitForDepthTextureToTextureCopyToNonzeroSubresource,
                                true);
 
-        // Dynamically indexed stores on boolean vectors cause problems on Intel Mac
-        // (crbug.com/540789158).
+        // Dynamically indexed reads and stores on boolean vectors cause problems on Intel Mac
+        // (crbug.com/588514168, crbug.com/540789158).
+        deviceToggles->Default(Toggle::PolyfillBoolVecDynamicLoad, true);
         deviceToggles->Default(Toggle::PolyfillBoolVecDynamicStore, true);
 
         if ([NSProcessInfo.processInfo
@@ -585,6 +596,10 @@ void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platfor
         if (!IsMacOSVersionAtLeast(26, 6, 1)) {
             deviceToggles->Default(Toggle::MetalFixU32DivMod, true);
         }
+
+        // Workaround for Apple Metal compiler bug with extract_bits(x, 32, 0) causing UB
+        // (crbug.com/587021111).
+        deviceToggles->Default(Toggle::MetalPolyfillExtractBits, true);
     }
 
     // Local testing shows the workaround is needed on AMD Radeon HD 8870M (gcn-1) MacOS 12.1;
@@ -1099,7 +1114,8 @@ void PhysicalDevice::PopulateBackendProperties(UnpackedPtr<AdapterInfo>& info,
             }
 
             // TODO(553457823): decide which other matrix configurations to expose.
-            auto configs = HeapArray<SubgroupMatrixConfig>(1);
+            auto configs = HeapArray<SubgroupMatrixConfig>(2);
+
             configs[0].componentType = wgpu::SubgroupMatrixComponentType::F16;
             configs[0].resultComponentType = wgpu::SubgroupMatrixComponentType::F16;
             configs[0].M = 32;
@@ -1108,11 +1124,21 @@ void PhysicalDevice::PopulateBackendProperties(UnpackedPtr<AdapterInfo>& info,
             configs[0].minSubgroupSize = GetSubgroupMinSize();
             configs[0].maxSubgroupSize = GetSubgroupMaxSize();
 
+            configs[1].componentType = wgpu::SubgroupMatrixComponentType::Bf16;
+            configs[1].resultComponentType = wgpu::SubgroupMatrixComponentType::Bf16;
+            configs[1].M = 32;
+            configs[1].N = 32;
+            configs[1].K = 32;
+            configs[1].minSubgroupSize = GetSubgroupMinSize();
+            configs[1].maxSubgroupSize = GetSubgroupMaxSize();
+
+            // TODO(555369543): Should we expose bf16 -> f32?
+
             subgroupMatrixConfigs->configs = std::move(configs).MoveToSpan();
         } else {
             DAWN_ASSERT([*mDevice supportsFamily:MTLGPUFamilyApple7]);
 
-            auto configs = HeapArray<SubgroupMatrixConfig>(2);
+            auto configs = HeapArray<SubgroupMatrixConfig>(4);
 
             configs[0].componentType = wgpu::SubgroupMatrixComponentType::F32;
             configs[0].resultComponentType = wgpu::SubgroupMatrixComponentType::F32;
@@ -1129,6 +1155,17 @@ void PhysicalDevice::PopulateBackendProperties(UnpackedPtr<AdapterInfo>& info,
             configs[1].K = 8;
             configs[1].minSubgroupSize = GetSubgroupMinSize();
             configs[1].maxSubgroupSize = GetSubgroupMaxSize();
+
+            configs[2].componentType = wgpu::SubgroupMatrixComponentType::Bf16;
+            configs[2].resultComponentType = wgpu::SubgroupMatrixComponentType::Bf16;
+            configs[2].M = 8;
+            configs[2].N = 8;
+            configs[2].K = 8;
+            configs[2].minSubgroupSize = GetSubgroupMinSize();
+            configs[2].maxSubgroupSize = GetSubgroupMaxSize();
+
+            configs[3] = configs[1];
+            configs[3].resultComponentType = wgpu::SubgroupMatrixComponentType::F32;
 
             subgroupMatrixConfigs->configs = std::move(configs).MoveToSpan();
         }

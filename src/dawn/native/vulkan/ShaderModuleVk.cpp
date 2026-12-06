@@ -333,6 +333,15 @@ ResultOrUnknownError<ShaderModule::ModuleAndSpirv> ShaderModule::GetHandleAndSpi
     req.tintOptions.extensions.use_subgroup_uniform_control_flow =
         GetDevice()->IsToggleEnabled(Toggle::UseSpirvSubgroupUniformControlFlow);
 
+    req.tintOptions.extensions.use_float_controls2_32bit =
+        GetDevice()->IsToggleEnabled(Toggle::SpirvFloatControls2_32bit);
+    req.tintOptions.extensions.use_float_controls2_16bit =
+        GetDevice()->IsToggleEnabled(Toggle::SpirvFloatControls2_16bit);
+    req.tintOptions.extensions.use_float_controls_32bit =
+        GetDevice()->IsToggleEnabled(Toggle::SpirvFloatControls32bit);
+    req.tintOptions.extensions.use_float_controls_16bit =
+        GetDevice()->IsToggleEnabled(Toggle::SpirvFloatControls16bit);
+
     req.tintOptions.workarounds.texture_sample_compare_depth_cube_array =
         GetDevice()->IsToggleEnabled(Toggle::VulkanSampleCompareDepthCubeArrayWorkaround);
     req.tintOptions.workarounds.texture_sample_compare_2d_polyfill =
@@ -343,6 +352,10 @@ ResultOrUnknownError<ShaderModule::ModuleAndSpirv> ShaderModule::GetHandleAndSpi
         GetDevice()->IsToggleEnabled(Toggle::VulkanPolyfillSwitchWithIf);
     req.tintOptions.workarounds.scalarize_max_min_clamp =
         GetDevice()->IsToggleEnabled(Toggle::ScalarizeMaxMinClamp);
+    req.tintOptions.workarounds.scalarize_clip_distances =
+        GetDevice()->IsToggleEnabled(Toggle::VulkanScalarizeClipDistances);
+    req.tintOptions.workarounds.guard_sample_rate_fragment_shaders =
+        GetDevice()->IsToggleEnabled(Toggle::VulkanGuardSampleRateFragmentShaders);
 
     req.tintOptions.workarounds.polyfill_saturate_as_min_max_f16 =
         GetDevice()->IsToggleEnabled(Toggle::SaturateAsMinMaxF16);
@@ -359,25 +372,42 @@ ResultOrUnknownError<ShaderModule::ModuleAndSpirv> ShaderModule::GetHandleAndSpi
         GetDevice()->IsToggleEnabled(Toggle::VulkanReplaceWorkgroupAtomicStoreWithExchange);
     req.tintOptions.workarounds.replace_unsigned_compare_zero =
         GetDevice()->IsToggleEnabled(Toggle::VulkanReplaceUnsignedCompareZero);
+    req.tintOptions.workarounds.polyfill_bool_vec_dynamic_load =
+        GetDevice()->IsToggleEnabled(Toggle::PolyfillBoolVecDynamicLoad);
     req.tintOptions.workarounds.polyfill_bool_vec_dynamic_store =
         GetDevice()->IsToggleEnabled(Toggle::PolyfillBoolVecDynamicStore);
+    req.tintOptions.workarounds.polyfill_nested_aggregate_construct =
+        GetDevice()->IsToggleEnabled(Toggle::VulkanPolyfillNestedAggregateConstruct);
+    req.tintOptions.workarounds.polyfill_pow = GetDevice()->IsToggleEnabled(Toggle::PolyfillPow);
+    req.tintOptions.workarounds.disguise_transpose_matrix_multiply =
+        GetDevice()->IsToggleEnabled(Toggle::VulkanDisguiseTransposeMatrixMultiply);
 
-    // Pass matrices to user functions by pointer on Qualcomm devices to workaround a known bug.
-    // See crbug.com/tint/2045.
-    if (ToBackend(GetDevice()->GetPhysicalDevice())->IsAndroidQualcomm()) {
-        req.tintOptions.workarounds.pass_matrix_by_pointer = true;
-    }
+    req.tintOptions.workarounds.pass_matrix_by_pointer =
+        GetDevice()->IsToggleEnabled(Toggle::VulkanPassMatrixByPointer);
+    req.tintOptions.workarounds.fork_explicit_layout_matrix_structs =
+        GetDevice()->IsToggleEnabled(Toggle::VulkanForkExplicitLayoutMatrixStructs);
 
     // Set internal immediate offsets
     // Size the immediate block to the pipeline's used slots so the decomposed array matches the
     // push constant range reserved by the pipeline layout (see ToPushConstantBytes).
     req.tintOptions.minimum_immediate_size =
         checked_cast<uint32_t>(in.immediateMask.count() * kImmediateElementByteSize);
-    if (HasImmediates(&RenderImmediates::clampFragDepth, in.immediateMask)) {
+    if (req.stage != SingleShaderStage::Compute &&
+        HasImmediates(&RenderImmediates::clampFragDepth, in.immediateMask)) {
         uint32_t offsetStartBytes =
             GetImmediateByteOffsetInPipeline(&RenderImmediates::clampFragDepth, in.immediateMask);
         req.tintOptions.depth_range_offsets = {offsetStartBytes,
                                                offsetStartBytes + kImmediateElementByteSize};
+    }
+    if (GetDevice()->IsToggleEnabled(Toggle::VulkanGuardControlFlowConditions)) {
+        req.tintOptions.workarounds.guard_control_flow_conditions = true;
+        if (req.stage == SingleShaderStage::Compute) {
+            req.tintOptions.non_constant_zero_offset = GetImmediateByteOffsetInPipeline(
+                &ComputeImmediates::nonConstantZero, in.immediateMask);
+        } else {
+            req.tintOptions.non_constant_zero_offset = GetImmediateByteOffsetInPipeline(
+                &RenderImmediates::nonConstantZero, in.immediateMask);
+        }
     }
 
     req.limits = LimitsForCompilationRequest::Create(GetDevice()->GetLimits().v1);
