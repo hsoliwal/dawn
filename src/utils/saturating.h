@@ -28,6 +28,7 @@
 #ifndef SRC_UTILS_SATURATING_H_
 #define SRC_UTILS_SATURATING_H_
 
+#include <compare>
 #include <concepts>
 #include <limits>
 #include <type_traits>

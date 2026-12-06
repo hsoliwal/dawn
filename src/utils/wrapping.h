@@ -28,6 +28,7 @@
 #ifndef SRC_UTILS_WRAPPING_H_
 #define SRC_UTILS_WRAPPING_H_
 
+#include <compare>
 #include <concepts>
 #include <type_traits>
 
