@@ -196,31 +196,21 @@ TEST_F(StableInstanceValidationTest, FeatureLabels) {
               native::FeatureInfo::FeatureStability::Experimental);
 }
 
-// A regular instance keeps allow_experimental_apis enabled by default, allow_unsafe_apis
-// disabled, and webview_instance unset, whereas a stable instance disables
-// allow_experimental_apis and allow_unsafe_apis, enables webview_instance, and propagates that
-// state to its adapters and devices.
+// A stable instance and its adapters and devices keep experimental and unsafe APIs disabled.
 TEST_F(StableInstanceValidationTest, ToggleDefaults) {
-    // A stable instance disables allow_experimental_apis and allow_unsafe_apis and enables
-    // webview_instance.
     wgpu::Instance stable = CreateStableInstance();
     ASSERT_NE(stable, nullptr);
     EXPECT_FALSE(HasToggle(stable, "allow_experimental_apis"));
     EXPECT_FALSE(HasToggle(stable, "allow_unsafe_apis"));
-    EXPECT_TRUE(HasToggle(stable, "webview_instance"));
 
-    // A regular instance enables allow_experimental_apis by default, keeps allow_unsafe_apis
-    // disabled, and leaves webview_instance unset.
     EXPECT_TRUE(HasToggle(mRegularInstance, "allow_experimental_apis"));
     EXPECT_FALSE(HasToggle(mRegularInstance, "allow_unsafe_apis"));
-    EXPECT_FALSE(HasToggle(mRegularInstance, "webview_instance"));
 
     // Adapters and devices inherit the toggle state from the stable instance.
     wgpu::Adapter stableAdapter = GetNullAdapter(stable);
     ASSERT_NE(stableAdapter, nullptr);
     EXPECT_FALSE(HasToggle(stableAdapter, "allow_experimental_apis"));
     EXPECT_FALSE(HasToggle(stableAdapter, "allow_unsafe_apis"));
-    EXPECT_TRUE(HasToggle(stableAdapter, "webview_instance"));
 
     wgpu::Device stableDevice;
     wgpu::DeviceDescriptor deviceDesc = {};
@@ -228,74 +218,52 @@ TEST_F(StableInstanceValidationTest, ToggleDefaults) {
     ASSERT_NE(stableDevice, nullptr);
     EXPECT_FALSE(HasToggle(stableDevice, "allow_experimental_apis"));
     EXPECT_FALSE(HasToggle(stableDevice, "allow_unsafe_apis"));
-    EXPECT_TRUE(HasToggle(stableDevice, "webview_instance"));
 }
 
-// Regular instances can opt in to webview_instance for testing temporary workarounds, whereas
-// stable instances reject attempts to disable webview_instance at instance, adapter, or device
-// creation.
-TEST_F(StableInstanceValidationTest, WebViewInstanceToggle) {
-    const char* kWebViewToggle = "webview_instance";
+// Exercise the public stable entry point. A regular instance can enable unsafe APIs
+// for itself and its children. Stable objects reject the same descriptor at every stage.
+TEST_F(StableInstanceValidationTest, UnsafeAPIsCannotBeEnabledOnStableObjectsFromStableProc) {
+    const char* kUnsafeToggle = "allow_unsafe_apis";
+    wgpu::DawnTogglesDescriptor enableUnsafe = {};
+    enableUnsafe.enabledToggleCount = 1;
+    enableUnsafe.enabledToggles = &kUnsafeToggle;
 
-    // Opting in via DawnTogglesDescriptor on a regular instance propagates webview_instance to
-    // adapters and devices.
-    {
-        wgpu::DawnTogglesDescriptor togglesDesc = {};
-        togglesDesc.enabledToggleCount = 1;
-        togglesDesc.enabledToggles = &kWebViewToggle;
+    wgpu::InstanceDescriptor instanceDesc = {};
+    instanceDesc.nextInChain = &enableUnsafe;
+    wgpu::Instance regular = wgpu::CreateInstance(&instanceDesc);
+    ASSERT_NE(regular, nullptr);
+    EXPECT_TRUE(HasToggle(regular, kUnsafeToggle));
+    wgpu::Adapter regularAdapter = GetNullAdapter(regular);
+    ASSERT_NE(regularAdapter, nullptr);
+    EXPECT_TRUE(HasToggle(regularAdapter, kUnsafeToggle));
+    wgpu::Device regularDevice;
+    wgpu::DeviceDescriptor deviceDesc = {};
+    ASSERT_EQ(RequestDeviceMessage(regularAdapter, &deviceDesc, &regularDevice), "");
+    ASSERT_NE(regularDevice, nullptr);
+    EXPECT_TRUE(HasToggle(regularDevice, kUnsafeToggle));
 
-        wgpu::InstanceDescriptor instanceDesc = {};
-        instanceDesc.nextInChain = &togglesDesc;
-        wgpu::Instance optInInstance = wgpu::CreateInstance(&instanceDesc);
-        ASSERT_NE(optInInstance, nullptr);
-        EXPECT_TRUE(HasToggle(optInInstance, "webview_instance"));
+    EXPECT_EQ(CreateStableInstance(&instanceDesc), nullptr);
+    wgpu::Instance stable = CreateStableInstance();
+    ASSERT_NE(stable, nullptr);
 
-        wgpu::Adapter optInAdapter = GetNullAdapter(optInInstance);
-        ASSERT_NE(optInAdapter, nullptr);
-        EXPECT_TRUE(HasToggle(optInAdapter, "webview_instance"));
+    wgpu::RequestAdapterOptions adapterOpts = {};
+    adapterOpts.backendType = wgpu::BackendType::Null;
+    adapterOpts.nextInChain = &enableUnsafe;
+    bool called = false;
+    stable.RequestAdapter(
+        &adapterOpts, wgpu::CallbackMode::AllowSpontaneous,
+        [&](wgpu::RequestAdapterStatus status, wgpu::Adapter found, wgpu::StringView) {
+            called = true;
+            EXPECT_NE(status, wgpu::RequestAdapterStatus::Success);
+            EXPECT_EQ(found, nullptr);
+        });
+    EXPECT_TRUE(called);
 
-        wgpu::Device optInDevice;
-        wgpu::DeviceDescriptor deviceDesc = {};
-        EXPECT_EQ(RequestDeviceMessage(optInAdapter, &deviceDesc, &optInDevice), "");
-        ASSERT_NE(optInDevice, nullptr);
-        EXPECT_TRUE(HasToggle(optInDevice, "webview_instance"));
-    }
-
-    // Attempting to disable webview_instance on a stable instance, adapter, or device is rejected.
-    {
-        wgpu::DawnTogglesDescriptor disableDesc = {};
-        disableDesc.disabledToggleCount = 1;
-        disableDesc.disabledToggles = &kWebViewToggle;
-
-        wgpu::InstanceDescriptor instanceDesc = {};
-        instanceDesc.nextInChain = &disableDesc;
-        EXPECT_EQ(CreateStableInstance(&instanceDesc), nullptr);
-
-        wgpu::Instance stable = CreateStableInstance();
-        ASSERT_NE(stable, nullptr);
-
-        wgpu::RequestAdapterOptions adapterOpts = {};
-        adapterOpts.backendType = wgpu::BackendType::Null;
-        adapterOpts.nextInChain = &disableDesc;
-        wgpu::Adapter rejectedAdapter;
-        bool called = false;
-        stable.RequestAdapter(
-            &adapterOpts, wgpu::CallbackMode::AllowSpontaneous,
-            [&](wgpu::RequestAdapterStatus status, wgpu::Adapter found, wgpu::StringView) {
-                called = true;
-                if (status == wgpu::RequestAdapterStatus::Success) {
-                    rejectedAdapter = std::move(found);
-                }
-            });
-        EXPECT_TRUE(called);
-        EXPECT_EQ(rejectedAdapter, nullptr);
-
-        wgpu::Adapter stableAdapter = GetNullAdapter(stable);
-        ASSERT_NE(stableAdapter, nullptr);
-        wgpu::DeviceDescriptor deviceDesc = {};
-        deviceDesc.nextInChain = &disableDesc;
-        EXPECT_NE(RequestDeviceMessage(stableAdapter, &deviceDesc), "");
-    }
+    wgpu::Adapter stableAdapter = GetNullAdapter(stable);
+    ASSERT_NE(stableAdapter, nullptr);
+    deviceDesc.nextInChain = &enableUnsafe;
+    EXPECT_THAT(RequestDeviceMessage(stableAdapter, &deviceDesc),
+                HasSubstr("allow_experimental_apis"));
 }
 
 // Instance features: unsupported values are rejected everywhere; Experimental ones
@@ -383,7 +351,6 @@ TEST_F(StableInstanceValidationTest, RegularInstanceWithExperimentalAPIsDisabled
     wgpu::Instance disabledInstance = wgpu::CreateInstance(&desc);
     ASSERT_NE(disabledInstance, nullptr);
     EXPECT_FALSE(HasToggle(disabledInstance, "allow_experimental_apis"));
-    EXPECT_FALSE(HasToggle(disabledInstance, "webview_instance"));
 
     wgpu::Adapter disabledAdapter = GetNullAdapter(disabledInstance);
     ASSERT_NE(disabledAdapter, nullptr);
