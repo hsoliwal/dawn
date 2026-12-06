@@ -576,6 +576,7 @@ set(unittest_sources
     "unittests/EnumeratorTests.cpp"
     "unittests/ErrorTests.cpp"
     "unittests/ExternalTextureParamsTests.cpp"
+    "unittests/FutureResultTests.cpp"
     "unittests/FeatureTests.cpp"
     "unittests/GPUInfoTests.cpp"
     "unittests/GetProcAddressTests.cpp"
