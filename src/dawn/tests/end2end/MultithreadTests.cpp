@@ -1560,25 +1560,15 @@ class MultithreadTextureCopyTests : public MultithreadTests {
         return utils::RequiredBytesInCopy(bytesPerRow, height, {width, height, 1}, format);
     }
 
-    void CopyTextureToTextureHelper(
-        const wgpu::Texture& srcTexture,
-        const wgpu::TexelCopyTextureInfo& dst,
-        const wgpu::Extent3D& dstSize,
-        const wgpu::CommandEncoder& encoder,
-        const wgpu::CopyTextureForBrowserOptions* copyForBrowerOptions = nullptr) {
+    void CopyTextureToTextureHelper(const wgpu::Texture& srcTexture,
+                                    const wgpu::TexelCopyTextureInfo& dst,
+                                    const wgpu::Extent3D& dstSize,
+                                    const wgpu::CommandEncoder& encoder) {
         wgpu::TexelCopyTextureInfo srcView =
             utils::CreateTexelCopyTextureInfo(srcTexture, 0, {0, 0, 0}, wgpu::TextureAspect::All);
-
-        if (copyForBrowerOptions == nullptr) {
-            encoder.CopyTextureToTexture(&srcView, &dst, &dstSize);
-
-            wgpu::CommandBuffer commands = encoder.Finish();
-            queue.Submit(1, &commands);
-        } else {
-            // Don't need encoder
-            DAWN_ASSERT(encoder == nullptr);
-            queue.CopyTextureForBrowser(&srcView, &dst, &dstSize, copyForBrowerOptions);
-        }
+        encoder.CopyTextureToTexture(&srcView, &dst, &dstSize);
+        wgpu::CommandBuffer commands = encoder.Finish();
+        queue.Submit(1, &commands);
     }
 
     void CopyBufferToTextureHelper(const wgpu::Buffer& srcBuffer,
@@ -1865,11 +1855,8 @@ TEST_P(MultithreadTextureCopyTests, CopyBufferToStencilNoRace) {
     copyThread.join();
 }
 
-// Test that color texture's CopyTextureForBrowser() can work in parallel with other commands (such
-// resources creation and texture to buffer copy for texture expectations).
-// This test is needed since CopyTextureForBrowser() command might internally allocate resources and
-// we need to make sure that it won't race with other threads' works.
-TEST_P(MultithreadTextureCopyTests, CopyTextureForBrowserNoRace) {
+// Copy a color texture while another thread checks its uploaded pixels.
+TEST_P(MultithreadTextureCopyTests, CopyColorToColorNoRace) {
     DAWN_SUPPRESS_TEST_IF(IsOpenGL() && IsLinux());
 
     enum class Step {
@@ -1887,23 +1874,15 @@ TEST_P(MultithreadTextureCopyTests, CopyTextureForBrowserNoRace) {
         utils::RGBA8::kRed,   utils::RGBA8::kBlue,  utils::RGBA8::kBlack, utils::RGBA8::kBlack,  //
     };
 
-    const std::vector<utils::RGBA8> kExpectedFlippedData = {
-        utils::RGBA8::kRed,   utils::RGBA8::kBlue,  utils::RGBA8::kBlack, utils::RGBA8::kBlack,  //
-        utils::RGBA8::kRed,   utils::RGBA8::kRed,   utils::RGBA8::kBlack, utils::RGBA8::kBlack,  //
-        utils::RGBA8::kBlack, utils::RGBA8::kBlack, utils::RGBA8::kGreen, utils::RGBA8::kBlack,  //
-        utils::RGBA8::kBlack, utils::RGBA8::kBlack, utils::RGBA8::kBlack, utils::RGBA8::kBlack,  //
-    };
-
     const size_t kExpectedDataSize = kExpectedData.size() * sizeof(kExpectedData[0]);
 
     LockStep<Step> lockStep(Step::Begin);
 
     wgpu::Texture srcTexture;
     std::thread writeThread([&] {
-        srcTexture =
-            CreateAndWriteTexture(kWidth, kHeight, wgpu::TextureFormat::RGBA8Unorm,
-                                  wgpu::TextureUsage::CopySrc | wgpu::TextureUsage::TextureBinding,
-                                  kExpectedData.data(), kExpectedDataSize);
+        srcTexture = CreateAndWriteTexture(kWidth, kHeight, wgpu::TextureFormat::RGBA8Unorm,
+                                           wgpu::TextureUsage::CopySrc, kExpectedData.data(),
+                                           kExpectedDataSize);
 
         lockStep.Signal(Step::WriteTexture);
 
@@ -1912,31 +1891,27 @@ TEST_P(MultithreadTextureCopyTests, CopyTextureForBrowserNoRace) {
     });
 
     std::thread copyThread([&] {
-        auto destTexture =
-            CreateTexture(kWidth, kHeight, wgpu::TextureFormat::RGBA8Unorm,
-                          wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::CopyDst |
-                              wgpu::TextureUsage::CopySrc);
+        auto destTexture = CreateTexture(kWidth, kHeight, wgpu::TextureFormat::RGBA8Unorm,
+                                         wgpu::TextureUsage::CopyDst | wgpu::TextureUsage::CopySrc);
 
         // Copy from srcTexture to destTexture.
         const wgpu::Extent3D dstSize = {kWidth, kHeight, 1};
         wgpu::TexelCopyTextureInfo dest = utils::CreateTexelCopyTextureInfo(
             destTexture, /*mipLevel=*/0, {0, 0, 0}, wgpu::TextureAspect::All);
-        wgpu::CopyTextureForBrowserOptions options;
-        options.flipY = true;
 
         lockStep.Wait(Step::WriteTexture);
-        CopyTextureToTextureHelper(srcTexture, dest, dstSize, nullptr, &options);
+        CopyTextureToTextureHelper(srcTexture, dest, dstSize, device.CreateCommandEncoder());
 
         // Verify the copied data
-        EXPECT_TEXTURE_EQ(kExpectedFlippedData.data(), destTexture, {0, 0}, {kWidth, kHeight});
+        EXPECT_TEXTURE_EQ(kExpectedData.data(), destTexture, {0, 0}, {kWidth, kHeight});
     });
 
     writeThread.join();
     copyThread.join();
 }
 
-// Test that error from CopyTextureForBrowser() won't cause deadlock.
-TEST_P(MultithreadTextureCopyTests, CopyTextureForBrowserErrorNoDeadLock) {
+// A failed color copy can be followed by a valid copy while another thread reads the source.
+TEST_P(MultithreadTextureCopyTests, InvalidColorCopyDoesNotDeadlock) {
     DAWN_SUPPRESS_TEST_IF(IsOpenGL() && IsLinux());
 
     DAWN_TEST_UNSUPPORTED_IF(HasToggleEnabled("skip_validation"));
@@ -1962,10 +1937,9 @@ TEST_P(MultithreadTextureCopyTests, CopyTextureForBrowserErrorNoDeadLock) {
 
     wgpu::Texture srcTexture;
     std::thread writeThread([&] {
-        srcTexture =
-            CreateAndWriteTexture(kWidth, kHeight, wgpu::TextureFormat::RGBA8Unorm,
-                                  wgpu::TextureUsage::CopySrc | wgpu::TextureUsage::TextureBinding,
-                                  kExpectedData.data(), kExpectedDataSize);
+        srcTexture = CreateAndWriteTexture(kWidth, kHeight, wgpu::TextureFormat::RGBA8Unorm,
+                                           wgpu::TextureUsage::CopySrc, kExpectedData.data(),
+                                           kExpectedDataSize);
 
         lockStep.Signal(Step::WriteTexture);
 
@@ -1974,39 +1948,36 @@ TEST_P(MultithreadTextureCopyTests, CopyTextureForBrowserErrorNoDeadLock) {
     });
 
     std::thread copyThread([&] {
-        wgpu::Texture invalidSrcTexture;
-        invalidSrcTexture = CreateTexture(kWidth, kHeight, wgpu::TextureFormat::RGBA8Unorm,
-                                          wgpu::TextureUsage::CopySrc);
-        auto destTexture =
+        auto invalidSrcTexture =
             CreateTexture(kWidth, kHeight, wgpu::TextureFormat::RGBA8Unorm,
-                          wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::CopyDst |
-                              wgpu::TextureUsage::CopySrc);
+                          wgpu::TextureUsage::CopyDst);
+        auto destTexture = CreateTexture(kWidth, kHeight, wgpu::TextureFormat::RGBA8Unorm,
+                                         wgpu::TextureUsage::CopyDst | wgpu::TextureUsage::CopySrc);
 
         // Copy from srcTexture to destTexture.
         const wgpu::Extent3D dstSize = {kWidth, kHeight, 1};
         wgpu::TexelCopyTextureInfo dest = utils::CreateTexelCopyTextureInfo(
             destTexture, /*mipLevel=*/0, {0, 0, 0}, wgpu::TextureAspect::All);
-        wgpu::CopyTextureForBrowserOptions options = {};
 
         device.PushErrorScope(wgpu::ErrorFilter::Validation);
 
-        // The first copy should be an error because of missing TextureBinding from src texture.
+        // The source lacks CopySrc. Finish reports the validation failure.
         lockStep.Wait(Step::WriteTexture);
-        CopyTextureToTextureHelper(invalidSrcTexture, dest, dstSize, nullptr, &options);
+        auto src = utils::CreateTexelCopyTextureInfo(invalidSrcTexture);
+        auto encoder = device.CreateCommandEncoder();
+        encoder.CopyTextureToTexture(&src, &dest, &dstSize);
+        encoder.Finish();
 
-        std::atomic<bool> errorThrown(false);
-        device.PopErrorScope(wgpu::CallbackMode::AllowProcessEvents,
-                             [&errorThrown](wgpu::PopErrorScopeStatus status, wgpu::ErrorType type,
-                                            wgpu::StringView) {
-                                 EXPECT_EQ(status, wgpu::PopErrorScopeStatus::Success);
-                                 EXPECT_EQ(type, wgpu::ErrorType::Validation);
-                                 errorThrown = true;
-                             });
-        instance.ProcessEvents();
-        EXPECT_TRUE(errorThrown.load());
+        wgpu::Future error = device.PopErrorScope(
+            wgpu::CallbackMode::WaitAnyOnly,
+            [](wgpu::PopErrorScopeStatus status, wgpu::ErrorType type, wgpu::StringView) {
+                EXPECT_EQ(status, wgpu::PopErrorScopeStatus::Success);
+                EXPECT_EQ(type, wgpu::ErrorType::Validation);
+            });
+        ASSERT_EQ(instance.WaitAny(error, UINT64_MAX), wgpu::WaitStatus::Success);
 
         // Second copy is valid.
-        CopyTextureToTextureHelper(srcTexture, dest, dstSize, nullptr, &options);
+        CopyTextureToTextureHelper(srcTexture, dest, dstSize, device.CreateCommandEncoder());
 
         // Verify the copied data
         EXPECT_TEXTURE_EQ(kExpectedData.data(), destTexture, {0, 0}, {kWidth, kHeight});

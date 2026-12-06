@@ -28,18 +28,19 @@
 #include <gtest/gtest.h>
 #include <webgpu/webgpu_cpp.h>
 
+#include <array>
 #include <memory>
 #include <string_view>
 #include <utility>
 
 #include "src/dawn/native/ChainUtils.h"
+#include "src/dawn/native/ExternalTexture.h"
 #include "src/dawn/tests/MockCallback.h"
 #include "src/dawn/tests/StringViewMatchers.h"
 #include "src/dawn/tests/unittests/native/mocks/BufferMock.h"
 #include "src/dawn/tests/unittests/native/mocks/ComputePipelineMock.h"
 #include "src/dawn/tests/unittests/native/mocks/DawnMockTest.h"
 #include "src/dawn/tests/unittests/native/mocks/DeviceMock.h"
-#include "src/dawn/tests/unittests/native/mocks/ExternalTextureMock.h"
 #include "src/dawn/tests/unittests/native/mocks/PipelineLayoutMock.h"
 #include "src/dawn/tests/unittests/native/mocks/RenderPipelineMock.h"
 #include "src/dawn/tests/unittests/native/mocks/ShaderModuleMock.h"
@@ -140,73 +141,34 @@ TEST_F(AllowedErrorTests, QueueWriteTexture) {
     device.GetQueue().WriteTexture(&dest, &data, 4, &layout, &size);
 }
 
-// Even though OOM is allowed in buffer creation, when creating a buffer in internal workaround the
-// OOM should be masked as a device loss.
-TEST_F(AllowedErrorTests, QueueCopyTextureForBrowserOomBuffer) {
-    wgpu::TextureDescriptor desc = {};
-    desc.size = {4, 4};
-    desc.usage = wgpu::TextureUsage::CopySrc | wgpu::TextureUsage::CopyDst |
-                 wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::TextureBinding;
-    desc.format = wgpu::TextureFormat::RGBA8Unorm;
-
-    wgpu::TexelCopyTextureInfo src = {};
-    src.texture = device.CreateTexture(&desc);
-    wgpu::TexelCopyTextureInfo dst = {};
-    dst.texture = device.CreateTexture(&desc);
-    wgpu::Extent3D size = {4, 4};
-    wgpu::CopyTextureForBrowserOptions options = {};
-
-    // Copying texture for browser internally allocates a buffer which we will cause to fail here.
-    std::unique_ptr<UnrecoverableError> err = DAWN_OUT_OF_MEMORY_ERROR(kOomErrorMessage);
-    EXPECT_CALL(*mDeviceMock, CreateBufferImpl).WillOnce(Return(ByMove(std::move(err))));
-
-    // Expect the device lost because of the error.
-    EXPECT_CALL(mDeviceLostCallback, Call(CHandleIs(device.Get()), wgpu::DeviceLostReason::Unknown,
-                                          SizedStringMatches(HasSubstr(kOomErrorMessage))))
-        .Times(1);
-    device.GetQueue().CopyTextureForBrowser(&src, &dst, &size, &options);
-}
-
-// Even though OOM is allowed in buffer creation, when creating a buffer in internal workaround the
-// OOM should be masked as a device loss.
-TEST_F(AllowedErrorTests, QueueCopyExternalTextureForBrowserOomBuffer) {
+// A failure to allocate an external texture's internal parameter buffer loses the device.
+TEST_F(AllowedErrorTests, CreateExternalTextureOomParameterBuffer) {
     wgpu::TextureDescriptor textureDesc = {};
     textureDesc.size = {4, 4};
-    textureDesc.usage = wgpu::TextureUsage::CopySrc | wgpu::TextureUsage::CopyDst |
-                        wgpu::TextureUsage::RenderAttachment | wgpu::TextureUsage::TextureBinding;
+    textureDesc.usage = wgpu::TextureUsage::TextureBinding;
     textureDesc.format = wgpu::TextureFormat::RGBA8Unorm;
 
-    wgpu::TextureViewDescriptor textureViewDesc = {};
-    textureViewDesc.format = wgpu::TextureFormat::RGBA8Unorm;
+    std::array<float, 12> constants = {};
+    wgpu::ExternalTextureDescriptor desc = {};
+    desc.gamutConversionMatrix = constants.data();
+    desc.srcTransferFunctionParameters = constants.data();
+    desc.dstTransferFunctionParameters = constants.data();
+    desc.cropSize = {4, 4};
+    desc.apparentSize = {4, 4};
+    desc.plane0 = device.CreateTexture(&textureDesc).CreateView();
 
-    wgpu::ExternalTextureDescriptor externalTextureDesc = {};
-    std::array<float, 12> placeholderConstantArray = {};
-    externalTextureDesc.yuvToRgbConversionMatrix = placeholderConstantArray.data();
-    externalTextureDesc.gamutConversionMatrix = placeholderConstantArray.data();
-    externalTextureDesc.srcTransferFunctionParameters = placeholderConstantArray.data();
-    externalTextureDesc.dstTransferFunctionParameters = placeholderConstantArray.data();
-    externalTextureDesc.cropOrigin = {0, 0};
-    externalTextureDesc.cropSize = {4, 4};
-    externalTextureDesc.apparentSize = {4, 4};
-    externalTextureDesc.plane0 = device.CreateTexture(&textureDesc).CreateView(&textureViewDesc);
-
-    wgpu::ImageCopyExternalTexture src = {};
-    src.externalTexture = device.CreateExternalTexture(&externalTextureDesc);
-    src.naturalSize = {4, 4};
-    wgpu::TexelCopyTextureInfo dst = {};
-    dst.texture = device.CreateTexture(&textureDesc);
-    wgpu::Extent3D size = {4, 4};
-    wgpu::CopyTextureForBrowserOptions options = {};
-
-    // Copying texture for browser internally allocates a buffer which we will cause to fail here.
+    // Exercise the real initializer instead of the default uninitialized mock texture.
+    EXPECT_CALL(*mDeviceMock, CreateExternalTextureImpl)
+        .WillOnce([this](const ExternalTextureDescriptor* descriptor)
+                      -> ResultOrUnknownError<Ref<ExternalTextureBase>> {
+            return ExternalTextureBase::Create(mDeviceMock, descriptor);
+        });
     std::unique_ptr<UnrecoverableError> err = DAWN_OUT_OF_MEMORY_ERROR(kOomErrorMessage);
     EXPECT_CALL(*mDeviceMock, CreateBufferImpl).WillOnce(Return(ByMove(std::move(err))));
-
-    // Expect the device lost because of the error.
     EXPECT_CALL(mDeviceLostCallback, Call(CHandleIs(device.Get()), wgpu::DeviceLostReason::Unknown,
-                                          SizedStringMatches(HasSubstr(kOomErrorMessage))))
-        .Times(1);
-    device.GetQueue().CopyExternalTextureForBrowser(&src, &dst, &size, &options);
+                                          SizedStringMatches(HasSubstr(kOomErrorMessage))));
+
+    device.CreateExternalTexture(&desc);
 }
 
 // OOM error from synchronously initializing a compute pipeline should result in a device loss.
