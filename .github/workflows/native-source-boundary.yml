@@ -27,6 +27,8 @@ jobs:
             webgpu-cts third_party/webgpu-cts scripts/dawn_node_cts
             build_overrides infra
             third_party/v8 third_party/node third_party/emscripten
+            third_party/node-addon-api third_party/node-api-headers
+            third_party/closure_compiler
             third_party/catapult third_party/depot_tools third_party/perfetto
             third_party/placeholder_chromium
             tools/clang tools/mb tools/gn
@@ -42,8 +44,9 @@ jobs:
             echo 'Retired Chromium test/perf entry point returned' >&2
             exit 1
           fi
-          if git ls-files | grep -E '(^|/)BUILD\.gn$|\.gni$|(^|/)\.gn$'; then
-            echo 'Removed Chromium GN build files returned' >&2
+          gn_files=$(git ls-files -- '*.gn' '*.gni' '*.gn.tmpl' '*.gni.tmpl')
+          if [[ -n "$gn_files" ]]; then
+            printf 'Removed Chromium GN build inputs returned:\n%s\n' "$gn_files" >&2
             exit 1
           fi
       - name: Reject removed browser-specific texture queue API

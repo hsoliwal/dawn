@@ -733,22 +733,24 @@ static auto kStreamValueVectorParams = std::make_tuple(
     // Test array of non-fundamental type.
     std::vector<std::array<std::string, 2>>{{"abcd", "efg"}, {"123hij", ""}});
 
-static auto kStreamValueInitListParams = std::make_tuple(
-    std::initializer_list<char[12]>{"test string", "string test"},
-    std::initializer_list<double[3]>{{5.435, 32.3, 1.23}, {8.2345, 0.234532, 4.435}});
+// Keep the backing arrays alive for every typed test while preserving their C array types.
+static constexpr char kStringParams[][12] = {"test string", "string test"};
+static constexpr double kDoubleParams[][3] = {{5.435, 32.3, 1.23}, {8.2345, 0.234532, 4.435}};
+static auto kStreamValueArrayParams = std::make_tuple(std::span<const char[12]>{kStringParams},
+                                                      std::span<const double[3]>{kDoubleParams});
 
 template <typename, typename>
 struct StreamValueTestTypesImpl;
 
 template <typename... T, typename... T2>
 struct StreamValueTestTypesImpl<std::tuple<std::vector<T>...>,
-                                std::tuple<std::initializer_list<T2>...>> {
+                                std::tuple<std::span<const T2>...>> {
     using type = Types<T..., T2...>;
 };
 
 using StreamValueTestTypes =
     typename StreamValueTestTypesImpl<decltype(kStreamValueVectorParams),
-                                      decltype(kStreamValueInitListParams)>::type;
+                                      decltype(kStreamValueArrayParams)>::type;
 
 template <typename T>
 class StreamParameterizedTests : public Test {
@@ -761,8 +763,8 @@ class StreamParameterizedTests : public Test {
 template <typename T, size_t N>
 class StreamParameterizedTests<T[N]> : public Test {
   protected:
-    static std::initializer_list<T[N]> GetParams() {
-        return std::get<std::initializer_list<T[N]>>(kStreamValueInitListParams);
+    static std::span<const T[N]> GetParams() {
+        return std::get<std::span<const T[N]>>(kStreamValueArrayParams);
     }
 
     void ExpectEq(const T (&lhs)[N], const T (&rhs)[N]) {

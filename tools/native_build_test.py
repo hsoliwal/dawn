@@ -333,10 +333,13 @@ class RemovedWireSchemaTest(unittest.TestCase):
                          'wire transparent'):
             with self.subTest(obsolete=obsolete):
                 self.assertNotIn(obsolete, parser)
-        for relative in ('src/dawn/native/Toggles.h', 'src/dawn/native/Toggles.cpp'):
-            source = (ROOT / relative).read_text(encoding='utf-8')
-            self.assertNotIn('WebViewInstance', source)
-            self.assertNotIn('webview_instance', source)
+        for relative in ('src/dawn/native/Toggles.h', 'src/dawn/native/Toggles.cpp',
+                         'src/dawn/native/Instance.cpp',
+                         'src/dawn/tests/unittests/validation/StableInstanceValidationTests.cpp'):
+            with self.subTest(relative=relative):
+                source = (ROOT / relative).read_text(encoding='utf-8')
+                for token in ('WebViewInstance', 'webview_instance'):
+                    self.assertFalse(token in source, f'{relative} still references {token}')
 
 
 class NativeAdapterLimitModeTest(unittest.TestCase):

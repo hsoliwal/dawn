@@ -275,14 +275,9 @@ InstanceBase* APIStableCreateInstance(const InstanceDescriptor* descriptor) {
         return nullptr;
     }
 
-    // Enable the no-op webview_instance toggle on stable instances so Dawn can gate temporary
-    // workarounds or reverts for WebView application regressions without affecting regular
-    // instances, and disable experimental and unsafe APIs.
-    static constexpr auto kEnabledToggles = std::array{"webview_instance"};
     static constexpr auto kDisabledToggles =
         std::array{"allow_experimental_apis", "allow_unsafe_apis"};
     DawnTogglesDescriptor togglesDesc = {};
-    togglesDesc.enabledToggles = kEnabledToggles;
     togglesDesc.disabledToggles = kDisabledToggles;
     localDesc.nextInChain = &togglesDesc;
     return APICreateInstance(&localDesc);
