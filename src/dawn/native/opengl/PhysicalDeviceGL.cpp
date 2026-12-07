@@ -42,6 +42,7 @@
 #include "src/dawn/native/opengl/DisplayEGL.h"
 #include "src/dawn/native/opengl/SwapChainEGL.h"
 #include "src/dawn/native/opengl/UtilsGL.h"
+#include "src/utils/platform.h"
 
 namespace dawn::native::opengl {
 
@@ -313,6 +314,14 @@ void PhysicalDevice::InitializeSupportedFeaturesImpl() {
         EnableFeature(Feature::Float32Blendable);
     }
 
+    // RG11B10UfloatRenderable
+    // GL_R11F_G11F_B10F is color-renderable, blendable, and supports at least 4x MSAA in Desktop
+    // GL 4.4+, OpenGL ES 3.2+ (Table 8.10 / Section 9.2.5 / Section 15.1.5), and OpenGL ES 3.1
+    // with GL_EXT_color_buffer_float, which PhysicalDevice::InitializeImpl() guarantees.
+    DAWN_CHECK(mFunctions.GetVersion().IsDesktop() || mFunctions.IsAtLeastGLES(3, 2) ||
+               mFunctions.IsGLExtensionSupported("GL_EXT_color_buffer_float"));
+    EnableFeature(Feature::RG11B10UfloatRenderable);
+
     // TextureComponentSwizzle
     if (SupportTextureComponentSwizzle()) {
         EnableFeature(Feature::TextureComponentSwizzle);
@@ -451,6 +460,24 @@ void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platfor
     // Desktop GL supports BGRA textures via swizzling in the driver; ES requires an extension.
     bool supportsBGRARead =
         gl.GetVersion().IsDesktop() || gl.IsGLExtensionSupported("GL_EXT_read_format_bgra");
+    bool hasBGRATextureExtension = gl.IsGLExtensionSupported("GL_EXT_texture_format_BGRA8888") ||
+                                   gl.IsGLExtensionSupported("GL_APPLE_texture_format_BGRA8888");
+
+    // Some OpenGL ES drivers advertise GL_EXT_texture_format_BGRA8888 but bgra8unorm tests fail
+    // on them: Intel on Linux, and Qualcomm on Android (crbug.com/dawn/2294,
+    // crbug.com/dawn/2295). Store bgra8unorm as GL_RGBA8 on them, as if the extension was missing.
+    bool hasBrokenBGRATexture = false;
+#if DAWN_PLATFORM_IS(ANDROID)
+    hasBrokenBGRATexture = gpu_info::IsQualcommPCI(mVendorId);
+#elif DAWN_PLATFORM_IS(LINUX)
+    hasBrokenBGRATexture = gpu_info::IsIntel(mVendorId);
+#endif
+    deviceToggles->Default(Toggle::GLUseRGBA8ForBGRA8Unorm,
+                           gl.GetVersion().IsES() && hasBrokenBGRATexture);
+
+    bool supportsBGRATexture =
+        gl.GetVersion().IsDesktop() ||
+        (hasBGRATextureExtension && !deviceToggles->IsEnabled(Toggle::GLUseRGBA8ForBGRA8Unorm));
 
     bool supportsSampleVariables = gl.IsAtLeastGL(4, 0) || gl.IsAtLeastGLES(3, 2) ||
                                    gl.IsGLExtensionSupported("GL_OES_sample_variables");
@@ -485,7 +512,12 @@ void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platfor
                            gl.GetVersion().IsES() || !supportsSnormRead);
 
     // For OpenGL ES, use compute shader blit to emulate bgra8unorm texture to buffer copies.
-    deviceToggles->Default(Toggle::UseBlitForBGRA8UnormTextureToBufferCopy, !supportsBGRARead);
+    deviceToggles->Default(Toggle::UseBlitForBGRA8UnormTextureToBufferCopy,
+                           !supportsBGRARead || !supportsBGRATexture);
+
+    // For OpenGL ES without BGRA textures, bgra8unorm is stored as GL_RGBA8. Use a blit to emulate
+    // buffer to bgra8unorm texture copies, as the texel data can't be uploaded directly.
+    deviceToggles->Default(Toggle::UseBlitForBGRA8UnormB2T, !supportsBGRATexture);
 
     // For OpenGL ES, use compute shader blit to emulate rgb9e5ufloat texture to buffer copies if
     // not color-renderable.
@@ -532,11 +564,25 @@ void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platfor
     deviceToggles->Default(Toggle::GLHoistConstantArrayInitializers,
                            mVendorId == gpu_info::kVendorID_ImgTec);
 
+    // (crbug.com/588864303): PowerVR GLSL compiler truncates/overflows fixed-size stack buffers
+    // when deserializing storage buffer types with long internal member keys.
+    deviceToggles->Default(Toggle::GLLimitStorageBufferKeyLength,
+                           mVendorId == gpu_info::kVendorID_ImgTec);
+
     // (crbug.com/379551588): The ARM Mali shader compiler has memory safety issues when
     // compiling pack4x8snorm/pack4x8unorm/unpack4x8snorm/unpack4x8unorm. The Vulkan backend
     // polyfills them on every ARM proprietary driver; do the same for the GL(ES) backend, which
     // is the default WebGPU compat adapter on Android 10/11 Mali devices.
     deviceToggles->Default(Toggle::PolyfillPackUnpack4x8Norm, gpu_info::IsARM(mVendorId));
+
+    // crbug.com/587337006: Qualcomm's shader compiler fails on some dynamically indexed reads of
+    // boolean vectors.
+    // TODO(crbug.com/587337006): Gate this on driver version once a fixed driver is available.
+    deviceToggles->Default(Toggle::PolyfillBoolVecDynamicLoad, gpu_info::IsQualcommPCI(mVendorId));
+
+    // crbug.com/592333142: Qualcomm's shader compiler crashes on some pow() calls.
+    // TODO(crbug.com/593149887): Gate this on driver version once a fixed driver is available.
+    deviceToggles->Default(Toggle::PolyfillPow, gpu_info::IsQualcommPCI(mVendorId));
 
     // Enable the integer range analysis for shader robustness by default if the corresponding
     // platform feature is enabled.

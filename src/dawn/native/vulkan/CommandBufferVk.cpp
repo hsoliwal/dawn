@@ -1522,20 +1522,22 @@ MaybeError CommandBuffer::RecordCommands(CommandRecordingContext* recordingConte
 
                 DAWN_TRY(device->GetDynamicUploader()->WithUploadReservation(
                     data.size(), kCopyBufferToBufferOffsetAlignment,
-                    [&](UploadReservation reservation) -> MaybeError {
-                        reservation.mappedData.CopyFrom(data);
+                    [&](UploadReservation& reservation) -> MaybeError {
+                        reservation.GetMappedData().CopyFrom(data);
+
+                        StagingBuffer staging;
+                        DAWN_TRY_ASSIGN(staging, reservation.FinishWrite());
 
                         dstBuffer->EnsureDataInitializedAsDestination(recordingContext, offset,
                                                                       data.size());
                         dstBuffer->TransitionUsageNow(recordingContext, wgpu::BufferUsage::CopyDst);
 
                         VkBufferCopy copy;
-                        copy.srcOffset = reservation.offsetInBuffer;
+                        copy.srcOffset = staging.offsetInBuffer;
                         copy.dstOffset = offset;
                         copy.size = data.size();
 
-                        device->fn.CmdCopyBuffer(commands,
-                                                 ToBackend(reservation.buffer)->GetHandle(),
+                        device->fn.CmdCopyBuffer(commands, ToBackend(staging.buffer)->GetHandle(),
                                                  dstBuffer->GetHandle(), 1, &copy);
                         return {};
                     }));
@@ -1600,10 +1602,10 @@ MaybeError CommandBuffer::RecordComputePass(CommandRecordingContext* recordingCo
             case Command::Dispatch: {
                 DispatchCmd* dispatch = mCommands.NextCommand<DispatchCmd>();
 
-                DAWN_TRY(PrepareResourcesForSyncScope(
-                    device, recordingContext, resourceUsages.dispatchUsages[currentDispatch]));
-                currentDispatch++;
+                const SyncScopeResourceUsage& scope =
+                    resourceUsages.dispatchUsages[currentDispatch++];
 
+                DAWN_TRY(PrepareResourcesForSyncScope(device, recordingContext, scope));
                 DAWN_TRY(state.SyncAndRun([&](const VulkanFunctions& vk, VkCommandBuffer commands) {
                     vk.CmdDispatch(commands, dispatch->x, dispatch->y, dispatch->z);
                 }));
@@ -1614,10 +1616,10 @@ MaybeError CommandBuffer::RecordComputePass(CommandRecordingContext* recordingCo
                 DispatchIndirectCmd* dispatch = mCommands.NextCommand<DispatchIndirectCmd>();
                 VkBuffer indirectBuffer = ToBackend(dispatch->indirectBuffer)->GetHandle();
 
-                DAWN_TRY(PrepareResourcesForSyncScope(
-                    device, recordingContext, resourceUsages.dispatchUsages[currentDispatch]));
-                currentDispatch++;
+                const SyncScopeResourceUsage& scope =
+                    resourceUsages.dispatchUsages[currentDispatch++];
 
+                DAWN_TRY(PrepareResourcesForSyncScope(device, recordingContext, scope));
                 DAWN_TRY(state.SyncAndRun([&](const VulkanFunctions& vk, VkCommandBuffer commands) {
                     vk.CmdDispatchIndirect(commands, indirectBuffer,
                                            static_cast<VkDeviceSize>(dispatch->indirectOffset));

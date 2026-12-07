@@ -189,7 +189,10 @@ void PhysicalDevice::InitializeSupportedFeaturesImpl() {
 #if defined(DAWN_USE_BUILT_DXC)
     // ShaderF16 features require DXC version being 1.4 or higher, shader model supporting 6.2 or
     // higher, and native supporting F16 shader ops.
-    if (mDeviceInfo.highestSupportedShaderModel >= 62 && mDeviceInfo.supportsNative16BitShaderOps) {
+    // TODO(crbug.com/577702448): Temporarily disable shader-f16 on AMD D3D12 until a fixed driver
+    // is available.
+    if (mDeviceInfo.highestSupportedShaderModel >= 62 && mDeviceInfo.supportsNative16BitShaderOps &&
+        !gpu_info::IsAMD(GetVendorId())) {
         EnableFeature(Feature::ShaderF16);
     }
 
@@ -214,14 +217,9 @@ void PhysicalDevice::InitializeSupportedFeaturesImpl() {
         D3D12_FEATURE_DATA_LINEAR_ALGEBRA_SUPPORT linearAlgebraSupport = {};
         hr = mD3d12Device->CheckFeatureSupport(D3D12_FEATURE_LINEAR_ALGEBRA_SUPPORT,
                                                &linearAlgebraSupport, sizeof(linearAlgebraSupport));
-        // Some preview drivers do not report D3D12_LINEAR_ALGEBRA_TIER_1_0, but do return valid
-        // operation-specific wave-matrix configurations. Use those configurations as a fallback
-        // capability signal while the D3D12 linear-algebra API is still experimental.
-        // TODO(crbug.com/549226780): Remove the fallback once the D3D12 linear-algebra API is no
-        // longer experimental.
         const bool supportsLinearAlgebra =
-            (SUCCEEDED(hr) &&
-             linearAlgebraSupport.LinearAlgebraTier >= D3D12_LINEAR_ALGEBRA_TIER_1_0) ||
+            SUCCEEDED(hr) &&
+            linearAlgebraSupport.LinearAlgebraTier >= D3D12_LINEAR_ALGEBRA_TIER_1_0 &&
             !mDeviceInfo.linAlgWaveMatrixMultiplyEntries.empty();
         if (mDeviceInfo.supportsWaveOps && supportsLinearAlgebra) {
             EnableFeature(Feature::ChromiumExperimentalSubgroupMatrix);
@@ -258,10 +256,14 @@ void PhysicalDevice::InitializeSupportedFeaturesImpl() {
     // Temporarily only enable SharedBufferMemoryFromWindowsHandle on UMA.
     // TODO(386255678): enable SharedBufferMemoryFromWindowsHandle on other
     // architectures.
-    if (GetDeviceInfo().supportsExistingHeap && GetDeviceInfo().isUMA) {
+    // TODO(583539379): temporarily disable this feature on Intel.
+    if (GetDeviceInfo().supportsExistingHeap && GetDeviceInfo().isUMA &&
+        !gpu_info::IsIntel(mVendorId)) {
         EnableFeature(Feature::SharedBufferMemoryFromWindowsHandle);
     }
 
+    // The buffers created from host pointers are never mapped with `ID3D12Resource::Map()`, so this
+    // feature is not affected by the Intel driver issue (583539379).
     if (GetDeviceInfo().supportsExistingHeap && GetDeviceInfo().isUMA) {
         EnableFeature(Feature::SharedBufferMemoryHostPointer);
     }
@@ -696,14 +698,14 @@ void PhysicalDevice::SetupBackendAdapterToggles(dawn::platform::Platform* platfo
         gpu_info::IntelWindowsDriverVersion intelDriverVersion(GetDriverVersion());
         if (intelDriverVersion > gpu_info::IntelWindowsDriverVersion({27, 20, 100, 8935}) &&
             intelDriverVersion < gpu_info::IntelWindowsDriverVersion({27, 20, 100, 9684})) {
-            adapterToggles->ForceSet(Toggle::D3D12DontUseShaderModel66OrHigher, true);
+            adapterToggles->Default(Toggle::D3D12DontUseShaderModel66OrHigher, true);
         }
     }
 
     // On Intel Gen11 D3D12 GPUs using shader model 6.6 causes many unexpected issues.
     // See https://crbug.com/374606634 for more information.
     if (gpu_info::IsIntelGen11(vendorId, deviceId)) {
-        adapterToggles->ForceSet(Toggle::D3D12DontUseShaderModel66OrHigher, true);
+        adapterToggles->Default(Toggle::D3D12DontUseShaderModel66OrHigher, true);
     }
 
     // On Intel Gen12LP fragment shader is possible to run with wave lane count of 8
@@ -815,13 +817,18 @@ void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platfor
         deviceToggles->Default(Toggle::D3D12DecomposeWorkgroupAccess, true);
     }
 
-    // This workaround is needed on Intel Gen12 and Xe2 GPUs using DXC.
+    // This workaround is needed on Intel GPUs other than Gen9 and Gen11 when using DXC.
     // See https://issues.chromium.org/issues/42251226 for more information.
-    if (deviceToggles->IsEnabled(Toggle::UseDXC) && (gpu_info::IsIntelGen12LP(vendorId, deviceId) ||
-                                                     gpu_info::IsIntelGen12HP(vendorId, deviceId) ||
-                                                     gpu_info::IsIntelXe2LPG(vendorId, deviceId) ||
-                                                     gpu_info::IsIntelXe2HPG(vendorId, deviceId))) {
+    if (deviceToggles->IsEnabled(Toggle::UseDXC) && gpu_info::IsIntel(vendorId) &&
+        !gpu_info::IsIntelGen9(vendorId, deviceId) && !gpu_info::IsIntelGen11(vendorId, deviceId)) {
         deviceToggles->Default(Toggle::D3D12PolyfillF16CeilFloor, true);
+    }
+
+    // DXC lowers dynamically indexed reads of boolean vectors in a way that returns wrong values
+    // on Intel and NVIDIA D3D12 drivers (crbug.com/588514168).
+    if (deviceToggles->IsEnabled(Toggle::UseDXC) &&
+        (gpu_info::IsIntel(vendorId) || gpu_info::IsNvidia(vendorId))) {
+        deviceToggles->Default(Toggle::PolyfillBoolVecDynamicLoad, true);
     }
 
     // Currently this workaround is only needed on Intel Gen9, Gen9.5 and Gen11 GPUs.
@@ -950,7 +957,7 @@ void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platfor
         if (gpu_info::IntelWindowsDriverVersion(GetDriverVersion()) < kFixedDriverVersion) {
             // We can add workaround when the blending operation is "Add", DstFactor is "Zero" and
             // SrcFactor is "DstAlpha".
-            deviceToggles->ForceSet(
+            deviceToggles->Default(
                 Toggle::D3D12ReplaceAddWithMinusWhenDstFactorIsZeroAndSrcFactorIsDstAlpha, true);
 
             // Unfortunately we cannot add workaround for other cases.
@@ -977,7 +984,11 @@ void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platfor
         deviceToggles->Default(Toggle::D3D12PolyfillReflectVec2F32, true);
     }
 
+    // TODO(crbug.com/583539379): disable this toggle on the drivers with the fix.
     if (gpu_info::IsIntel(vendorId)) {
+        deviceToggles->Default(Toggle::D3D12PersistentlyMapBuffersAndClearBufferBeforeDestroy,
+                               true);
+
         // The workaround below is needed on old Intel drivers and newer version of Windows 11.
         // See http://crbug.com/dawn/2308 for more information.
         constexpr uint64_t kAffectedMinimumWindowsBuildNumber = 25957u;

@@ -45,28 +45,13 @@ namespace dawn::kotlin_api {
 
 jobject toByteBuffer(JNIEnv *env, const void* address, jlong size) {
     if (!address) {
-      JNIClasses* classes = JNIClasses::getInstance(env);
-      env->ThrowNew(classes->dawnException, "Invalid byte buffer.");
-      return nullptr;
+        JNIClasses* classes = JNIClasses::getInstance(env);
+        env->ThrowNew(classes->dawnException, "Invalid byte buffer.");
+        return nullptr;
     }
-    jclass byteBufferClass = env->FindClass("java/nio/ByteBuffer");
-
-    //* Dawn always uses little endian format, so we pre-convert for the client's convenience.
-    jclass byteOrderClass = env->FindClass("java/nio/ByteOrder");
-    jobject littleEndian = env->GetStaticObjectField(
-            byteOrderClass, env->GetStaticFieldID(byteOrderClass, "LITTLE_ENDIAN",
-                                                  "Ljava/nio/ByteOrder;"));
-
-    jobject byteBuffer = env->NewDirectByteBuffer(const_cast<void *>(address), size);
-
-    env->CallObjectMethod(
-            byteBuffer, env->GetMethodID(byteBufferClass, "order",
-                                         "(Ljava/nio/ByteOrder;)Ljava/nio/ByteBuffer;"),
-            littleEndian);
-
-    env->DeleteLocalRef(byteOrderClass);
-    env->DeleteLocalRef(littleEndian);
-    return byteBuffer;
+    // NewDirectByteBuffer returns a big-endian ByteBuffer. Dawn uses little endian, so the Kotlin
+    // wrapper calls order(ByteOrder.LITTLE_ENDIAN) on the result.
+    return env->NewDirectByteBuffer(const_cast<void *>(address), size);
 }
 
 {% macro render_method(method, object) %}
@@ -101,17 +86,18 @@ jobject toByteBuffer(JNIEnv *env, const void* address, jlong size) {
 
     //*  A JNI-external method is built with the JNI signature expected to match the host Kotlin.
     //*  Object methods bind to the top-level static native on {{ kotlin_name(object) }}Kt, receiving the handle as a jlong.
+    //*  Global functions bind to instance methods on the GPU object singleton, receiving jobject.
     static {{ arg_to_jni_type(_kotlin_return) }}
     {% if object %}
         {{ kotlin_name(object) }}_native{{ method.name.CamelCase() }}
                 (JNIEnv *env, jclass clazz, jlong _handle
     {%- else %}
         {{ FunctionSuffix }}
-                (JNIEnv *env, jclass clazz
+                (JNIEnv *env, jobject obj
     {%- endif -%}
 
     //* Make the signature for each argument in turn.
-    {%- for arg in (_kotlin_args if object else method.arguments) %},
+    {%- for arg in _kotlin_args %},
         {{ 'jlong' if (unwrap_objs and arg.type.category == 'object' and not arg.length) else arg_to_jni_type(arg) }} _{{ as_varName(arg.name) }}
     {%- endfor %}) {
 
@@ -119,7 +105,16 @@ jobject toByteBuffer(JNIEnv *env, const void* address, jlong size) {
     {% if _kotlin_return and (_kotlin_return.type.category == 'object' or (_kotlin_return.length == 'size_t' and (_kotlin_return.type.category == 'structure' or _kotlin_return.type.name.get() == 'char'))) %}
         JNIClasses* classes = JNIClasses::getInstance(env);
     {% endif %}
-    {% if _kotlin_args or (_kotlin_return and _kotlin_return.length == 'size_t') %}
+    {% set ns = namespace(needs_context = (_kotlin_return and _kotlin_return.length == 'size_t'), has_byte_buffer = false) %}
+    {% for arg in _kotlin_args %}
+        {% if member_needs_context(arg) %}
+            {% set ns.needs_context = true %}
+        {% endif %}
+        {% if member_is_byte_buffer(arg) %}
+            {% set ns.has_byte_buffer = true %}
+        {% endif %}
+    {% endfor %}
+    {% if ns.needs_context %}
         JNIContext c(env);
     {% endif %}
 
@@ -130,7 +125,16 @@ jobject toByteBuffer(JNIEnv *env, const void* address, jlong size) {
             kotlinRecord.{{ as_varName(arg.name) }} = _{{ as_varName(arg.name) }};
         {% endfor %}
         {{ArgsStruct}} args;
-        ConvertInternal(&c, kotlinRecord, &args);
+        ConvertInternal({{ '&c' if ns.needs_context else 'nullptr' }}, env, kotlinRecord, &args);
+        //* Conversions that allocate on the JNIContext or read a ByteBuffer can throw.
+        {% if ns.needs_context or ns.has_byte_buffer %}
+            if (env->ExceptionCheck()) {
+                return{{ ' 0' if _kotlin_return }};
+            }
+        {% endif %}
+        {% if ns.needs_context %}
+            c.ReleasePendingCallbacks();
+        {% endif %}
     {% elif method.arguments %}
         {{ArgsStruct}} args = {};
     {% endif %}
@@ -149,9 +153,12 @@ jobject toByteBuffer(JNIEnv *env, const void* address, jlong size) {
                 {{ 'nullptr' if arg.annotation == '*' else "args." + as_varName(arg.name) -}}
             {% endfor %}
         );
+        if (env->ExceptionCheck()) {  //* Early out if client (Kotlin) callback threw an exception.
+            return nullptr;
+        }
         //* Allocate the native container
         args.{{ as_varName(_kotlin_return.name) }} = c.AllocArray<{{ as_cType(_kotlin_return.type.name) }}>(size);
-        if (env->ExceptionCheck()) {  //* Early out if client (Kotlin) callback threw an exception.
+        if (env->ExceptionCheck()) {  //* Early out if container allocation threw an exception.
             return nullptr;
         }
         //* Second call completes the native container
@@ -180,22 +187,37 @@ jobject toByteBuffer(JNIEnv *env, const void* address, jlong size) {
             {% endfor %}
         );
         if (env->ExceptionCheck()) {  //* Early out if client (Kotlin) callback threw an exception.
+            {% if _kotlin_return and _kotlin_return.annotation != '*' and _kotlin_return.type.category == 'object' %}
+                if (result != nullptr) {
+                    wgpu{{ _kotlin_return.type.name.CamelCase() }}Release(result);
+                }
+            {% elif _kotlin_return and _kotlin_return.annotation == '*' and _kotlin_return.type.name.get() == 'surface texture' %}
+                if (out.texture != nullptr) {
+                    wgpuTextureRelease(out.texture);
+                }
+            {% endif %}
             return{{ ' 0' if _kotlin_return }};
         }
         {% if method.returns and method.returns.type.name.canonical_case() == 'status' %}
             if (result != WGPUStatus_Success) {
-                jclass exClass = env->FindClass("androidx/webgpu/WebGpuException");
-                jmethodID exConstructor =
-                    env->GetMethodID(exClass, "<init>", "(Ljava/lang/String;I)V");
-                std::string message = "Method {{ ObjectName }}.{{ MethodName }} failed.";
-                jstring jmessage = env->NewStringUTF(message.c_str());
-                jobject exception = env->NewObject(exClass, exConstructor, jmessage, result);
-                env->Throw(static_cast<jthrowable>(exception));
+                JNIClasses* exClasses = JNIClasses::getInstance(env);
+                jstring jmessage = env->NewStringUTF("Method {{ ObjectName }}.{{ MethodName }} failed.");
+                if (jmessage != nullptr) {
+                    jobject exception = env->NewObject(exClasses->webGpuException,
+                                                       exClasses->webGpuExceptionCtor,
+                                                       jmessage,
+                                                       static_cast<jint>(result));
+                    env->DeleteLocalRef(jmessage);
+                    if (exception != nullptr) {
+                        env->Throw(static_cast<jthrowable>(exception));
+                        env->DeleteLocalRef(exception);
+                    }
+                }
                 return{{ ' 0' if _kotlin_return }};
             }
         {% endif %}
     {% endif %}
-    {% if object and object.name.get() == 'device' and _kotlin_args %}
+    {% if object and object.name.get() == 'device' and ns.needs_context %}
         // Note: We intentionally only register recurring callbacks for WGPUDevice, as it is
         // the only object in Dawn with a terminal lifecycle event (device lost callback)
         // that guarantees safe cleanup. Instance does not have recurring callbacks in dawn.json.
@@ -212,7 +234,7 @@ jobject toByteBuffer(JNIEnv *env, const void* address, jlong size) {
                 }
             {% endif %}
         {% endif %}
-        {% if object and method.name.get() == 'create device' and _kotlin_args %}
+        {% if object and method.name.get() == 'create device' and ns.needs_context %}
             if (result != nullptr) {
                 // Transfer callbacks to the newly created device.
                 RegisterDeviceCallbacks(result, c.recurringCallbacks);
@@ -223,6 +245,21 @@ jobject toByteBuffer(JNIEnv *env, const void* address, jlong size) {
                              'result_kt',
                              'size' if _kotlin_return.type.name.get() in ['void const *', 'void *'] or _kotlin_return.length == 'size_t',
                              _kotlin_return) }}
+        {% if _kotlin_return.annotation != '*' and _kotlin_return.type.category == 'object' %}
+            if (env->ExceptionCheck() || !result_kt) {
+                if (result != nullptr) {
+                    wgpu{{ _kotlin_return.type.name.CamelCase() }}Release(result);
+                }
+                return nullptr;
+            }
+        {% elif _kotlin_return.annotation == '*' and _kotlin_return.type.name.get() == 'surface texture' %}
+            if (env->ExceptionCheck() || !result_kt) {
+                if (out.texture != nullptr) {
+                    wgpuTextureRelease(out.texture);
+                }
+                return nullptr;
+            }
+        {% endif %}
         return result_kt;
     {% endif %}
 } {% endmacro %}
@@ -259,7 +296,7 @@ static const JNINativeMethod kGPUMethods[] = {
     {% for function in by_category['function'] if include_method(function) %}
         {% set _ret = kotlin_return(function) %}
         {const_cast<char*>("{{ kotlin_name(function) }}"),
-         const_cast<char*>("({%- for arg in function.arguments -%}{{ jni_signature(arg) }}{%- endfor -%}){{ jni_signature(_ret) if _ret else 'V' }}"),
+         const_cast<char*>("({%- for arg in kotlin_record_members(function.arguments) -%}{{ jni_signature(arg) }}{%- endfor -%}){{ jni_signature(_ret) if _ret else 'V' }}"),
          reinterpret_cast<void*>(GPU_{{ kotlin_name(function) }})},
     {% endfor %}
 };

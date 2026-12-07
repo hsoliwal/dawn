@@ -86,14 +86,15 @@ class MultithreadTests : public DawnTest {
   protected:
     std::vector<wgpu::FeatureName> GetRequiredFeatures() override {
         std::vector<wgpu::FeatureName> features;
-        // TODO(crbug.com/dawn/1678): DawnWire doesn't support thread safe API yet.
         features.push_back(wgpu::FeatureName::ImplicitDeviceSynchronization);
+        if (SupportsFeatures({wgpu::FeatureName::D3D11MultithreadProtected})) {
+            features.push_back(wgpu::FeatureName::D3D11MultithreadProtected);
+        }
         return features;
     }
 
     void SetUp() override {
         DawnTest::SetUp();
-        // TODO(crbug.com/dawn/1678): DawnWire doesn't support thread safe API yet.
     }
 
     wgpu::Buffer CreateBuffer(uint32_t size, wgpu::BufferUsage usage) {
@@ -1744,6 +1745,10 @@ TEST_P(MultithreadTextureCopyTests, CopyStencilToStencilNoRace) {
     // TODO(crbug.com/dawn/1766): TSAN reported race conditions in NVIDIA's vk driver.
     DAWN_SUPPRESS_TEST_IF(IsVulkan() && IsNvidia() && IsTsan());
 
+    // TODO(crbug.com/363031535): Broken with argument buffers and backend validation.
+    DAWN_SUPPRESS_TEST_IF(IsMetal() && IsIntel() && IsFullBackendValidationEnabled() &&
+                          HasToggleEnabled("metal_use_argument_buffers"));
+
     enum class Step {
         Begin,
         WriteTexture,
@@ -1802,6 +1807,11 @@ TEST_P(MultithreadTextureCopyTests, CopyStencilToStencilNoRace) {
 // CopyBufferToTexture() command might internally allocate resources and we need to make sure that
 // it won't race with other threads' works.
 TEST_P(MultithreadTextureCopyTests, CopyBufferToStencilNoRace) {
+    // TODO(crbug.com/363031535): Crashes in MTLLegacySVReadReportBuffer on Mac Intel with
+    // argument buffers and Metal Shader Validation.
+    DAWN_SUPPRESS_TEST_IF(IsMetal() && IsIntel() && IsFullBackendValidationEnabled() &&
+                          HasToggleEnabled("metal_use_argument_buffers"));
+
     enum class Step {
         Begin,
         WriteBuffer,

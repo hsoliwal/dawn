@@ -28,6 +28,7 @@
 #ifndef SRC_DAWN_NATIVE_VULKAN_VULKANINFO_H_
 #define SRC_DAWN_NATIVE_VULKAN_VULKANINFO_H_
 
+#include <cstdint>
 #include <vector>
 
 #include "src/dawn/common/ityp_array.h"
@@ -86,6 +87,8 @@ struct VulkanDeviceKnobs {
     VkPhysicalDeviceShaderSubgroupUniformControlFlowFeaturesKHR
         shaderSubgroupUniformControlFlowFeatures;
     VkPhysicalDeviceMaintenance9FeaturesKHR maintenance9Features;
+    VkPhysicalDeviceShaderBfloat16FeaturesKHR bfloat16Features;
+    VkPhysicalDeviceShaderFloatControls2Features floatControls2Features;
 
     bool HasExt(DeviceExt ext) const;
     DeviceExtSet extensions;
@@ -107,6 +110,7 @@ struct VulkanDeviceInfo : VulkanDeviceKnobs {
     VkPhysicalDevicePipelineRobustnessProperties pipelineRobustnessProperties;
     VkPhysicalDeviceDrmPropertiesEXT drmProperties;
     VkPhysicalDeviceRobustness2PropertiesEXT robustness2Properties;
+    VkPhysicalDeviceFloatControlsProperties floatControlsProperties;
 
     std::vector<VkQueueFamilyProperties> queueFamilies;
     std::vector<VkCooperativeMatrixPropertiesKHR> cooperativeMatrixConfigs;
@@ -116,6 +120,10 @@ struct VulkanDeviceInfo : VulkanDeviceKnobs {
 
     std::vector<VkLayerProperties> layers;
     // TODO(cwallez@chromium.org): layer instance extensions
+
+    // Checks using VkDriverId (or Mesa's software vendor ID when driver properties are
+    // unavailable) whether this device uses a Mesa driver.
+    bool IsMesaDriver() const;
 };
 
 struct VulkanSurfaceInfo {

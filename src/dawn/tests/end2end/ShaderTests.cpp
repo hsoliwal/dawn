@@ -26,6 +26,7 @@
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #include <algorithm>
+#include <array>
 #include <numeric>
 #include <string>
 #include <vector>
@@ -3073,6 +3074,10 @@ fn main() {
 // buggy Intel drivers.
 TEST_P(ShaderTests, SkiaGraphiteVertexShaderBugOnIntelGen9) {
     DAWN_TEST_UNSUPPORTED_IF(IsCompatibilityMode());
+    // TODO(591897436): Crashes on Xclipse GPUs with Vulkan.
+    DAWN_SUPPRESS_TEST_IF(IsSamsung() && IsVulkan());
+    // TODO(crbug.com/363031535): GPU timeout on Mac AMD with argument buffers.
+    DAWN_SUPPRESS_TEST_IF(IsMetal() && IsAMD() && HasToggleEnabled("metal_use_argument_buffers"));
 
     // This test uses a shader derived from Skia's analytic rrect rendering.
     // It is complex and uses a large number of vertex attributes.
@@ -3914,6 +3919,764 @@ fn main(@builtin(global_invocation_id) gid : vec3u) {
 )";
 
     ASSERT_DEVICE_ERROR(CreateComputePipeline(shader, "main"));
+}
+
+// Regression test for crbug.com/589728740 where splitting a multisampled fragment shader with
+// @builtin(sample_index) into pixel-rate and sample-rate programs leaves a cross-program call that
+// causes a use-of-uninitialized-value in the PowerVR shader compiler's liveness analysis.
+TEST_P(ShaderTests, SampleRateSplitLiveness) {
+    // Compat mode does not support sample_index.
+    DAWN_TEST_UNSUPPORTED_IF(IsCompatibilityMode());
+
+    std::string big;
+    for (uint32_t j = 0; j < 4; ++j) {
+        big += "  for (var i = 0; i < ub.n; i++) { acc = sin(acc + k + " + std::to_string(j) +
+               ".0) + cos(acc * 2.0); if (acc > k) { acc *= 0.5; } }\n";
+    }
+
+    std::string ifs;
+    for (uint32_t i = 0; i < 50; ++i) {
+        ifs += "  if (acc > " + std::to_string(i) + ".0) { acc += 1.0; }\n";
+    }
+
+    std::string dots;
+    for (uint32_t i = 0; i < 7; ++i) {
+        dots += "  acc = dot(vec4f(acc, v, K, 1.0), vec4f(v, K, acc, 2.0));\n";
+    }
+
+    std::string shader = R"(
+struct U { n: i32 }
+@group(0) @binding(0) var<uniform> ub: U;
+
+fn G(k: f32, v: f32) -> f32 { var acc = v;
+)" + big + R"(  return acc; }
+
+fn H(k: f32, v: f32) -> f32 { var acc = v;
+)" + ifs + R"(  return acc; }
+
+fn F(k: f32, v: f32) -> f32 { var acc = v;
+)" + big + R"(  acc += G(k * 3.0, acc);
+  return acc; }
+
+fn C(K: f32, v: f32) -> vec2f {
+  var acc = v; var x: f32;
+  if (v > 0.5) { for (var i = 0; i < ub.n; i++) { acc += sin(acc); } x = 1.0; } else { acc += cos(v * 2.0); x = 2.0; }
+)" + dots + R"(  return vec2f(x, acc);
+}
+
+struct VO { @builtin(position) pos: vec4f, @location(0) @interpolate(flat) fl: f32 }
+@vertex fn vs(@builtin(vertex_index) vi: u32) -> VO {
+  let p = vec2f(f32((vi << 1u) & 2u), f32(vi & 2u));
+  return VO(vec4f(p * 2.0 - 1.0, 0.0, 1.0), f32(vi));
+}
+
+@fragment fn fs(@location(0) @interpolate(flat) fl: f32, @builtin(sample_index) sid: u32) -> @location(0) vec4f {
+  var a = 0.0; var b = 0.0;
+  let r1 = C(fl, fl + 0.25);
+  let r2 = C(fl * 2.0, fl + 0.75);
+  a += r1.y + r2.y + r2.x;
+  let p = fl + a; let h1 = H(fl, p); let h2 = H(p, fl); let f = F(fl, p); a += f + h1 + h2;
+  if (r1.x > 3.0) { a += F(a, fl + a); }
+  b += G(a, a + f32(sid));
+  b += G(b, a + 1.0 + f32(sid));
+  return vec4f(a, b, 0.0, 1.0);
+}
+)";
+
+    wgpu::ShaderModule module = utils::CreateShaderModule(device, shader.c_str());
+
+    utils::ComboRenderPipelineDescriptor descriptor;
+    descriptor.vertex.module = module;
+    descriptor.vertex.entryPoint = "vs";
+    descriptor.cFragment.module = module;
+    descriptor.cFragment.entryPoint = "fs";
+    descriptor.cTargets[0].format = wgpu::TextureFormat::RGBA8Unorm;
+    descriptor.multisample.count = 4;
+
+    device.CreateRenderPipeline(&descriptor);
+    WaitForAllOperations();
+}
+
+// Regression test for crbug.com/590811404.
+TEST_P(ShaderTests, NestedStructConstructInSwitch) {
+    std::string shader = R"(
+struct S {
+    a : u32,
+    b : u32,
+    c : u32,
+}
+struct T {
+    x : S,
+    y : S,
+    z : S,
+}
+struct In {
+    @builtin(global_invocation_id) gid : vec3<u32>,
+}
+
+@compute @workgroup_size(1)
+fn main(inp : In) {
+    var s : S;
+    let v = s;
+    let k = i32(f32(v.a));
+    switch k {
+        case 2144158127: {
+            let t = S(v.a, v.a, v.a);
+            let u = T(t, t, t);
+        }
+        default: {}
+    }
+}
+)";
+
+    wgpu::ComputePipeline pipeline = CreateComputePipeline(shader, "main");
+
+    wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+    wgpu::ComputePassEncoder pass = encoder.BeginComputePass();
+    pass.SetPipeline(pipeline);
+    pass.DispatchWorkgroups(1);
+    pass.End();
+    wgpu::CommandBuffer commands = encoder.Finish();
+    queue.Submit(1, &commands);
+}
+
+// Regression test for crbug.com/588864303 where a deeply nested struct in a storage buffer
+// triggers a crash in the PowerVR GLSL compiler when deserializing the intermediate shader on
+// first draw.
+TEST_P(ShaderTests, DeeplyNestedStorageStruct) {
+    DAWN_TEST_UNSUPPORTED_IF(GetSupportedLimits().maxStorageBuffersInFragmentStage < 1);
+
+    constexpr uint32_t kDepth = 5;
+
+    std::string shader = "struct S0 { v: vec4f }\n";
+    std::string access = "s";
+    for (uint32_t i = 1; i <= kDepth; ++i) {
+        shader +=
+            "struct S" + std::to_string(i) + " { m: array<S" + std::to_string(i - 1) + ", 1> }\n";
+        access += ".m[0]";
+    }
+    access += ".v";
+
+    shader += "@group(0) @binding(0) var<storage, read> s: S" + std::to_string(kDepth) + ";\n";
+    shader += R"(
+@vertex fn vs() -> @builtin(position) vec4f {
+    return vec4f(0.0, 0.0, 0.0, 1.0);
+}
+@fragment fn fs() -> @location(0) vec4f {
+    return )" +
+              access +
+              R"(;
+}
+)";
+
+    wgpu::ShaderModule module = utils::CreateShaderModule(device, shader.c_str());
+
+    utils::BasicRenderPass renderPass = utils::CreateBasicRenderPass(device, 1, 1);
+
+    utils::ComboRenderPipelineDescriptor descriptor;
+    descriptor.vertex.module = module;
+    descriptor.vertex.entryPoint = "vs";
+    descriptor.cFragment.module = module;
+    descriptor.cFragment.entryPoint = "fs";
+    descriptor.cTargets[0].format = renderPass.colorFormat;
+    descriptor.primitive.topology = wgpu::PrimitiveTopology::PointList;
+
+    if (HasToggleEnabled("gl_limit_storage_buffer_key_length")) {
+        ASSERT_DEVICE_ERROR(device.CreateRenderPipeline(&descriptor));
+        return;
+    }
+
+    wgpu::RenderPipeline pipeline = device.CreateRenderPipeline(&descriptor);
+
+    std::vector<float> color = {1.0f, 0.0f, 0.0f, 1.0f};
+    wgpu::Buffer buffer = utils::CreateBufferFromData(
+        device, color.data(), color.size() * sizeof(float), wgpu::BufferUsage::Storage);
+    wgpu::BindGroup bindGroup =
+        utils::MakeBindGroup(device, pipeline.GetBindGroupLayout(0), {{0, buffer}});
+
+    wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+    wgpu::RenderPassEncoder pass = encoder.BeginRenderPass(&renderPass.renderPassInfo);
+    pass.SetPipeline(pipeline);
+    pass.SetBindGroup(0, bindGroup);
+    pass.Draw(1);
+    pass.End();
+
+    wgpu::CommandBuffer commands = encoder.Finish();
+    queue.Submit(1, &commands);
+
+    EXPECT_PIXEL_RGBA8_EQ(utils::RGBA8::kRed, renderPass.color, 0, 0);
+}
+
+// Regression test for crbug.com/588864303 where a wide nested struct in a storage buffer pushes
+// the PowerVR GLSL compiler's serialized member key past its 32-byte truncation limit (while
+// staying well below the 96-byte stack overflow threshold exercised by DeeplyNestedStorageStruct),
+// triggering a heap out-of-bounds read/type confusion in DeserializeModuleFromGLSLIntermediate.
+TEST_P(ShaderTests, NestedWideStorageStruct) {
+    DAWN_TEST_UNSUPPORTED_IF(GetSupportedLimits().maxStorageBuffersInFragmentStage < 1);
+
+    // Composite nesting depth is 7 (f32=0, S0=1, array=2, S1=3, array=4, S2=5, array=6, S3=7).
+    // PowerVR's key for S1.m is 30 bytes ("bXXXXXXXX.0.10.X.0.10.X.0.2000"), and its array element
+    // entry S1.m.X.0 is 34 bytes ("...2000.X.0").
+    auto makePadFields = [](uint32_t count) {
+        std::string fields;
+        for (uint32_t i = 0; i < count; ++i) {
+            fields += "p" + std::to_string(i) + ": f32, ";
+        }
+        return fields;
+    };
+
+    constexpr uint32_t kS0Pad = 700;
+    constexpr uint32_t kS1Pad = 2000;
+    constexpr uint32_t kS2Pad = 10;
+    constexpr uint32_t kS3Pad = 10;
+
+    std::string shader = "struct S0 { " + makePadFields(kS0Pad) + "v: f32 }\n";
+    shader += "struct S1 { " + makePadFields(kS1Pad) + "m: array<S0, 1> }\n";
+    shader += "struct S2 { " + makePadFields(kS2Pad) + "m: array<S1, 1> }\n";
+    shader += "struct S3 { " + makePadFields(kS3Pad) + "m: array<S2, 1> }\n";
+    shader += R"(
+@group(0) @binding(0) var<storage, read> s: S3;
+@vertex fn vs() -> @builtin(position) vec4f {
+    return vec4f(0.0, 0.0, 0.0, 1.0);
+}
+@fragment fn fs() -> @location(0) vec4f {
+    return vec4f(s.m[0].m[0].m[0].v, 0.0, 0.0, 1.0);
+}
+)";
+
+    wgpu::ShaderModule module = utils::CreateShaderModule(device, shader.c_str());
+
+    utils::BasicRenderPass renderPass = utils::CreateBasicRenderPass(device, 1, 1);
+
+    utils::ComboRenderPipelineDescriptor descriptor;
+    descriptor.vertex.module = module;
+    descriptor.vertex.entryPoint = "vs";
+    descriptor.cFragment.module = module;
+    descriptor.cFragment.entryPoint = "fs";
+    descriptor.cTargets[0].format = renderPass.colorFormat;
+    descriptor.primitive.topology = wgpu::PrimitiveTopology::PointList;
+
+    if (HasToggleEnabled("gl_limit_storage_buffer_key_length")) {
+        ASSERT_DEVICE_ERROR(device.CreateRenderPipeline(&descriptor));
+        return;
+    }
+
+    wgpu::RenderPipeline pipeline = device.CreateRenderPipeline(&descriptor);
+
+    constexpr size_t kNumFloats = kS0Pad + 1 + kS1Pad + kS2Pad + kS3Pad;
+    std::vector<float> data(kNumFloats, 0.0f);
+    data[kNumFloats - 1] = 1.0f;
+    wgpu::Buffer buffer = utils::CreateBufferFromData(
+        device, data.data(), data.size() * sizeof(float), wgpu::BufferUsage::Storage);
+    wgpu::BindGroup bindGroup =
+        utils::MakeBindGroup(device, pipeline.GetBindGroupLayout(0), {{0, buffer}});
+
+    wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+    wgpu::RenderPassEncoder pass = encoder.BeginRenderPass(&renderPass.renderPassInfo);
+    pass.SetPipeline(pipeline);
+    pass.SetBindGroup(0, bindGroup);
+    pass.Draw(1);
+    pass.End();
+
+    wgpu::CommandBuffer commands = encoder.Finish();
+    queue.Submit(1, &commands);
+
+    EXPECT_PIXEL_RGBA8_EQ(utils::RGBA8::kRed, renderPass.color, 0, 0);
+}
+
+// Regression test for crbug.com/591582668: verify a constant store to a struct array member
+// inside an unreachable branch does not hit a driver bug on AMD Mesa.
+// To repro on AMD Linux (with range analysis enabled), run with:
+//   RADV_DEBUG=nocache LD_PRELOAD=libc_malloc_debug.so.0 GLIBC_TUNABLES=glibc.malloc.check=3
+TEST_P(ShaderTests, ConstantStoreToStructArrayInUnreachableBranch) {
+    // FXC fails with E_FAIL when compiling the large local struct array copy inside the loop.
+    DAWN_SUPPRESS_TEST_IF(IsD3D11() || (IsD3D12() && !IsDXC()));
+
+    const char* shader = R"(
+struct S {
+    a : vec3f,
+    v : array<vec4f, 64>,
+    b : f32,
+}
+struct U {
+    k : u32,
+}
+@group(0) @binding(0) var<uniform> u : U;
+@group(0) @binding(1) var<storage, read_write> o : vec4f;
+
+@compute @workgroup_size(1)
+fn main() {
+    for (var i = 0u; i < 64u; i++) {
+        if (i == 64u) {
+            var s : S;
+            s.v[i] = bitcast<vec4f>(vec4u(0x41414141u));
+            o = s.v[u.k];
+        }
+    }
+}
+)";
+
+    wgpu::ComputePipeline pipeline = CreateComputePipeline(shader, "main");
+
+    wgpu::Buffer uniformBuffer = CreateBuffer(1, wgpu::BufferUsage::Uniform);
+    const std::array<float, 4> expected = {1.0f, 2.0f, 3.0f, 4.0f};
+    wgpu::Buffer outputBuffer =
+        utils::CreateBufferFromData(device, expected.data(), sizeof(expected),
+                                    wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc);
+
+    wgpu::BindGroup bindGroup = utils::MakeBindGroup(device, pipeline.GetBindGroupLayout(0),
+                                                     {{0, uniformBuffer}, {1, outputBuffer}});
+
+    wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+    wgpu::ComputePassEncoder pass = encoder.BeginComputePass();
+    pass.SetPipeline(pipeline);
+    pass.SetBindGroup(0, bindGroup);
+    pass.DispatchWorkgroups(1);
+    pass.End();
+    wgpu::CommandBuffer commands = encoder.Finish();
+    queue.Submit(1, &commands);
+
+    EXPECT_BUFFER_FLOAT_RANGE_EQ(expected.data(), outputBuffer, 0, expected.size());
+}
+
+// Regression test for crbug.com/592333142.
+TEST_P(ShaderTests, PowZeroStepConstantFolding) {
+    std::string shader = R"(
+@compute @workgroup_size(1)
+fn main() {
+    let zero = 0i;
+    let p = pow(f32(zero), f32(zero));
+    let q = pow(f32(zero), 2.0);
+    let m = step(p, q);
+}
+)";
+
+    wgpu::ComputePipeline pipeline = CreateComputePipeline(shader, "main");
+
+    wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+    wgpu::ComputePassEncoder pass = encoder.BeginComputePass();
+    pass.SetPipeline(pipeline);
+    pass.DispatchWorkgroups(1);
+    pass.End();
+    wgpu::CommandBuffer commands = encoder.Finish();
+    queue.Submit(1, &commands);
+}
+// Regression test for crbug.com/591192563 where a private struct variable initialized with a
+// composite containing a zero-initialized mat3x3f triggers a type confusion crash in the PowerVR
+// SPIR-V compiler when the struct type is also used in a storage buffer.
+TEST_P(ShaderTests, PrivateStructWithNullMatrixInitializer) {
+    std::string shader = R"(
+struct In {
+    a : f32,
+    m : mat3x3f,
+    v : vec3f,
+}
+
+@group(0) @binding(0) var<storage, read_write> si : array<In>;
+var<private> P : In = In(1.0, mat3x3f(), vec3f(42.0));
+
+@compute @workgroup_size(1)
+fn main(@builtin(workgroup_id) g : vec3u) {
+    si[g.x] = P;
+}
+)";
+
+    wgpu::ComputePipeline pipeline = CreateComputePipeline(shader, "main");
+
+    std::vector<float> initialData(20, -1.0f);
+    wgpu::Buffer buffer =
+        utils::CreateBufferFromData(device, initialData.data(), initialData.size() * sizeof(float),
+                                    wgpu::BufferUsage::Storage | wgpu::BufferUsage::CopySrc);
+
+    wgpu::BindGroup bindGroup =
+        utils::MakeBindGroup(device, pipeline.GetBindGroupLayout(0), {{0, buffer}});
+
+    wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+    wgpu::ComputePassEncoder pass = encoder.BeginComputePass();
+    pass.SetPipeline(pipeline);
+    pass.SetBindGroup(0, bindGroup);
+    pass.DispatchWorkgroups(1);
+    pass.End();
+    wgpu::CommandBuffer commands = encoder.Finish();
+    queue.Submit(1, &commands);
+
+    std::vector<float> expectedZero = {0.0f, 0.0f, 0.0f};
+    std::vector<float> expectedV = {42.0f, 42.0f, 42.0f};
+    EXPECT_BUFFER_FLOAT_EQ(1.0f, buffer, 0);
+    EXPECT_BUFFER_FLOAT_RANGE_EQ(expectedZero.data(), buffer, 16, 3);
+    EXPECT_BUFFER_FLOAT_RANGE_EQ(expectedZero.data(), buffer, 32, 3);
+    EXPECT_BUFFER_FLOAT_RANGE_EQ(expectedZero.data(), buffer, 48, 3);
+    EXPECT_BUFFER_FLOAT_RANGE_EQ(expectedV.data(), buffer, 64, 3);
+}
+
+// Regression test for crbug.com/589368929 where late vector-element constant propagation on Mali
+// produces a boolean PHI with two false inputs, causing CodeGenPrepare to delete the PHI and then
+// dereference it when advancing its instruction iterator.
+TEST_P(ShaderTests, F16VectorCompareZeroBoolPhi) {
+    DAWN_TEST_UNSUPPORTED_IF(!device.HasFeature(wgpu::FeatureName::ShaderF16));
+
+    std::string shader = R"(
+enable f16;
+
+struct Inputs {
+    choose: u32,
+    gate_a: u32,
+    gate_b: u32,
+    pad: u32,
+    a: vec2<f32>,
+    b: vec2<f32>,
+}
+
+struct Outputs {
+    arithmetic_a: vec2<f16>,
+    arithmetic_b: vec2<f16>,
+    mask_a: vec2<u32>,
+    mask_b: vec2<u32>,
+    result: u32,
+}
+
+@group(0) @binding(0) var<storage, read> inputs: Inputs;
+@group(0) @binding(1) var<storage, read_write> outputs: Outputs;
+
+@compute @workgroup_size(1)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+    var carried: bool;
+    if (inputs.choose != 0u) {
+        let v = vec2<f16>(1.5h, f16(inputs.a.x + f32(id.x))) +
+                vec2<f16>(-1.5h, f16(inputs.a.y + f32(id.y)));
+        let c = v < vec2<f16>(0.0h, 2.0h);
+        outputs.arithmetic_a = v;
+        outputs.mask_a = select(vec2<u32>(0u), vec2<u32>(1u), c);
+        if (inputs.gate_a + id.x < 10u) {
+            return;
+        }
+        carried = c.x;
+    } else {
+        let v = vec2<f16>(2.5h, f16(inputs.b.x + f32(id.y))) -
+                vec2<f16>(2.5h, f16(inputs.b.y + f32(id.z)));
+        let c = v > vec2<f16>(0.0h, 3.0h);
+        outputs.arithmetic_b = v;
+        outputs.mask_b = select(vec2<u32>(0u), vec2<u32>(1u), c);
+        if (inputs.gate_b + id.z < 20u) {
+            return;
+        }
+        carried = c.x;
+    }
+    if (carried) {
+        outputs.result = 65521u;
+    }
+}
+)";
+
+    wgpu::ComputePipeline pipeline = CreateComputePipeline(shader, "main");
+
+    struct Inputs {
+        uint32_t choose;
+        uint32_t gate_a;
+        uint32_t gate_b;
+        uint32_t pad;
+        float a[2];
+        float b[2];
+    };
+    static_assert(sizeof(Inputs) == 32);
+
+    Inputs inputs = {1u, 10u, 0u, 0u, {0.5f, 0.5f}, {0.0f, 0.0f}};
+    wgpu::Buffer inputBuffer =
+        utils::CreateBufferFromData(device, &inputs, sizeof(inputs), wgpu::BufferUsage::Storage);
+    wgpu::Buffer outputBuffer = CreateBuffer(8);
+
+    wgpu::BindGroup bindGroup = utils::MakeBindGroup(device, pipeline.GetBindGroupLayout(0),
+                                                     {{0, inputBuffer}, {1, outputBuffer}});
+
+    wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+    wgpu::ComputePassEncoder pass = encoder.BeginComputePass();
+    pass.SetPipeline(pipeline);
+    pass.SetBindGroup(0, bindGroup);
+    pass.DispatchWorkgroups(1);
+    pass.End();
+    wgpu::CommandBuffer commands = encoder.Finish();
+    queue.Submit(1, &commands);
+
+    std::vector<uint32_t> expected = {0u, 1u, 0u, 0u, 0u};
+    EXPECT_BUFFER_U32_RANGE_EQ(expected.data(), outputBuffer, 2 * sizeof(uint32_t),
+                               expected.size());
+}
+
+// Regression test for crbug.com/589368929: negated early return on a zero boolean PHI.
+TEST_P(ShaderTests, F16VectorCompareZeroBoolPhi_NegatedEarlyReturn) {
+    DAWN_TEST_UNSUPPORTED_IF(!device.HasFeature(wgpu::FeatureName::ShaderF16));
+
+    std::string shader = R"(
+enable f16;
+
+struct Inputs {
+    choose: u32,
+    gate_a: u32,
+    gate_b: u32,
+    pad: u32,
+    a: vec2<f32>,
+    b: vec2<f32>,
+}
+
+struct Outputs {
+    arithmetic_a: vec2<f16>,
+    arithmetic_b: vec2<f16>,
+    mask_a: vec2<u32>,
+    mask_b: vec2<u32>,
+    result: u32,
+}
+
+@group(0) @binding(0) var<storage, read> inputs: Inputs;
+@group(0) @binding(1) var<storage, read_write> outputs: Outputs;
+
+@compute @workgroup_size(1)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+    var carried: bool;
+    if (inputs.choose != 0u) {
+        let v = vec2<f16>(1.5h, f16(inputs.a.x + f32(id.x))) +
+                vec2<f16>(-1.5h, f16(inputs.a.y + f32(id.y)));
+        let c = v < vec2<f16>(0.0h, 2.0h);
+        outputs.arithmetic_a = v;
+        outputs.mask_a = select(vec2<u32>(0u), vec2<u32>(1u), c);
+        if (inputs.gate_a + id.x < 10u) {
+            return;
+        }
+        carried = c.x;
+    } else {
+        let v = vec2<f16>(2.5h, f16(inputs.b.x + f32(id.y))) -
+                vec2<f16>(2.5h, f16(inputs.b.y + f32(id.z)));
+        let c = v > vec2<f16>(0.0h, 3.0h);
+        outputs.arithmetic_b = v;
+        outputs.mask_b = select(vec2<u32>(0u), vec2<u32>(1u), c);
+        if (inputs.gate_b + id.z < 20u) {
+            return;
+        }
+        carried = c.x;
+    }
+    if (!carried) {
+        return;
+    }
+    outputs.result = 65521u;
+}
+)";
+
+    wgpu::ComputePipeline pipeline = CreateComputePipeline(shader, "main");
+
+    struct Inputs {
+        uint32_t choose;
+        uint32_t gate_a;
+        uint32_t gate_b;
+        uint32_t pad;
+        float a[2];
+        float b[2];
+    };
+    static_assert(sizeof(Inputs) == 32);
+
+    Inputs inputs = {1u, 10u, 0u, 0u, {0.5f, 0.5f}, {0.0f, 0.0f}};
+    wgpu::Buffer inputBuffer =
+        utils::CreateBufferFromData(device, &inputs, sizeof(inputs), wgpu::BufferUsage::Storage);
+    wgpu::Buffer outputBuffer = CreateBuffer(8);
+
+    wgpu::BindGroup bindGroup = utils::MakeBindGroup(device, pipeline.GetBindGroupLayout(0),
+                                                     {{0, inputBuffer}, {1, outputBuffer}});
+
+    wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+    wgpu::ComputePassEncoder pass = encoder.BeginComputePass();
+    pass.SetPipeline(pipeline);
+    pass.SetBindGroup(0, bindGroup);
+    pass.DispatchWorkgroups(1);
+    pass.End();
+    wgpu::CommandBuffer commands = encoder.Finish();
+    queue.Submit(1, &commands);
+
+    std::vector<uint32_t> expected = {0u, 1u, 0u, 0u, 0u};
+    EXPECT_BUFFER_U32_RANGE_EQ(expected.data(), outputBuffer, 2 * sizeof(uint32_t),
+                               expected.size());
+}
+
+// Regression test for crbug.com/589368929: zero u32 PHI feeding an `if`.
+TEST_P(ShaderTests, F16VectorCompareZeroU32Phi) {
+    DAWN_TEST_UNSUPPORTED_IF(!device.HasFeature(wgpu::FeatureName::ShaderF16));
+
+    std::string shader = R"(
+enable f16;
+
+struct Inputs {
+    choose: u32,
+    gate_a: u32,
+    gate_b: u32,
+    pad: u32,
+    a: vec2<f32>,
+    b: vec2<f32>,
+}
+
+struct Outputs {
+    arithmetic_a: vec2<f16>,
+    arithmetic_b: vec2<f16>,
+    mask_a: vec2<u32>,
+    mask_b: vec2<u32>,
+    result: u32,
+}
+
+@group(0) @binding(0) var<storage, read> inputs: Inputs;
+@group(0) @binding(1) var<storage, read_write> outputs: Outputs;
+
+@compute @workgroup_size(1)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+    var carried: u32;
+    if (inputs.choose != 0u) {
+        let v = vec2<f16>(1.5h, f16(inputs.a.x + f32(id.x))) +
+                vec2<f16>(-1.5h, f16(inputs.a.y + f32(id.y)));
+        let c = v < vec2<f16>(0.0h, 2.0h);
+        outputs.arithmetic_a = v;
+        outputs.mask_a = select(vec2<u32>(0u), vec2<u32>(1u), c);
+        if (inputs.gate_a + id.x < 10u) {
+            return;
+        }
+        carried = u32(c.x);
+    } else {
+        let v = vec2<f16>(2.5h, f16(inputs.b.x + f32(id.y))) -
+                vec2<f16>(2.5h, f16(inputs.b.y + f32(id.z)));
+        let c = v > vec2<f16>(0.0h, 3.0h);
+        outputs.arithmetic_b = v;
+        outputs.mask_b = select(vec2<u32>(0u), vec2<u32>(1u), c);
+        if (inputs.gate_b + id.z < 20u) {
+            return;
+        }
+        carried = u32(c.x);
+    }
+    if (carried != 0u) {
+        outputs.result = 65521u;
+    }
+}
+)";
+
+    wgpu::ComputePipeline pipeline = CreateComputePipeline(shader, "main");
+
+    struct Inputs {
+        uint32_t choose;
+        uint32_t gate_a;
+        uint32_t gate_b;
+        uint32_t pad;
+        float a[2];
+        float b[2];
+    };
+    static_assert(sizeof(Inputs) == 32);
+
+    Inputs inputs = {1u, 10u, 0u, 0u, {0.5f, 0.5f}, {0.0f, 0.0f}};
+    wgpu::Buffer inputBuffer =
+        utils::CreateBufferFromData(device, &inputs, sizeof(inputs), wgpu::BufferUsage::Storage);
+    wgpu::Buffer outputBuffer = CreateBuffer(8);
+
+    wgpu::BindGroup bindGroup = utils::MakeBindGroup(device, pipeline.GetBindGroupLayout(0),
+                                                     {{0, inputBuffer}, {1, outputBuffer}});
+
+    wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+    wgpu::ComputePassEncoder pass = encoder.BeginComputePass();
+    pass.SetPipeline(pipeline);
+    pass.SetBindGroup(0, bindGroup);
+    pass.DispatchWorkgroups(1);
+    pass.End();
+    wgpu::CommandBuffer commands = encoder.Finish();
+    queue.Submit(1, &commands);
+
+    std::vector<uint32_t> expected = {0u, 1u, 0u, 0u, 0u};
+    EXPECT_BUFFER_U32_RANGE_EQ(expected.data(), outputBuffer, 2 * sizeof(uint32_t),
+                               expected.size());
+}
+
+// Regression test for crbug.com/589368929: zero u32 PHI feeding a `switch`.
+TEST_P(ShaderTests, F16VectorCompareZeroU32Phi_Switch) {
+    DAWN_TEST_UNSUPPORTED_IF(!device.HasFeature(wgpu::FeatureName::ShaderF16));
+
+    std::string shader = R"(
+enable f16;
+
+struct Inputs {
+    choose: u32,
+    gate_a: u32,
+    gate_b: u32,
+    pad: u32,
+    a: vec2<f32>,
+    b: vec2<f32>,
+}
+
+struct Outputs {
+    arithmetic_a: vec2<f16>,
+    arithmetic_b: vec2<f16>,
+    mask_a: vec2<u32>,
+    mask_b: vec2<u32>,
+    result: u32,
+}
+
+@group(0) @binding(0) var<storage, read> inputs: Inputs;
+@group(0) @binding(1) var<storage, read_write> outputs: Outputs;
+
+@compute @workgroup_size(1)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+    var carried: u32;
+    if (inputs.choose != 0u) {
+        let v = vec2<f16>(1.5h, f16(inputs.a.x + f32(id.x))) +
+                vec2<f16>(-1.5h, f16(inputs.a.y + f32(id.y)));
+        let c = v < vec2<f16>(0.0h, 2.0h);
+        outputs.arithmetic_a = v;
+        outputs.mask_a = select(vec2<u32>(0u), vec2<u32>(1u), c);
+        if (inputs.gate_a + id.x < 10u) {
+            return;
+        }
+        carried = u32(c.x);
+    } else {
+        let v = vec2<f16>(2.5h, f16(inputs.b.x + f32(id.y))) -
+                vec2<f16>(2.5h, f16(inputs.b.y + f32(id.z)));
+        let c = v > vec2<f16>(0.0h, 3.0h);
+        outputs.arithmetic_b = v;
+        outputs.mask_b = select(vec2<u32>(0u), vec2<u32>(1u), c);
+        if (inputs.gate_b + id.z < 20u) {
+            return;
+        }
+        carried = u32(c.x);
+    }
+    switch (carried) {
+        case 0u: {}
+        default: {
+            outputs.result = 65521u;
+        }
+    }
+}
+)";
+
+    wgpu::ComputePipeline pipeline = CreateComputePipeline(shader, "main");
+
+    struct Inputs {
+        uint32_t choose;
+        uint32_t gate_a;
+        uint32_t gate_b;
+        uint32_t pad;
+        float a[2];
+        float b[2];
+    };
+    static_assert(sizeof(Inputs) == 32);
+
+    Inputs inputs = {1u, 10u, 0u, 0u, {0.5f, 0.5f}, {0.0f, 0.0f}};
+    wgpu::Buffer inputBuffer =
+        utils::CreateBufferFromData(device, &inputs, sizeof(inputs), wgpu::BufferUsage::Storage);
+    wgpu::Buffer outputBuffer = CreateBuffer(8);
+
+    wgpu::BindGroup bindGroup = utils::MakeBindGroup(device, pipeline.GetBindGroupLayout(0),
+                                                     {{0, inputBuffer}, {1, outputBuffer}});
+
+    wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+    wgpu::ComputePassEncoder pass = encoder.BeginComputePass();
+    pass.SetPipeline(pipeline);
+    pass.SetBindGroup(0, bindGroup);
+    pass.DispatchWorkgroups(1);
+    pass.End();
+    wgpu::CommandBuffer commands = encoder.Finish();
+    queue.Submit(1, &commands);
+
+    std::vector<uint32_t> expected = {0u, 1u, 0u, 0u, 0u};
+    EXPECT_BUFFER_U32_RANGE_EQ(expected.data(), outputBuffer, 2 * sizeof(uint32_t),
+                               expected.size());
 }
 
 DAWN_INSTANTIATE_TEST(ShaderTests,

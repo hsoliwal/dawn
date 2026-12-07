@@ -192,7 +192,9 @@ set(end2end_sources
     "end2end/ShaderBuiltinPartialConstArgsErrorTests.cpp"
     "end2end/ShaderF16Tests.cpp"
     "end2end/ShaderIOPolyfillTests.cpp"
+    "end2end/ShaderMatrixLowering.cpp"
     "end2end/ShaderModuleCachingTests.cpp"
+    "end2end/ShaderPoisonTests.cpp"
     "end2end/ShaderPrintTests.cpp"
     "end2end/ShaderTests.cpp"
     "end2end/ShaderValidationTests.cpp"
@@ -375,6 +377,7 @@ endif()
 
 if (DAWN_ENABLE_D3D12)
     list(APPEND whitebox_sources
+        "white_box/D3D12BufferPersistentMappingTests.cpp"
         "white_box/D3D12DescriptorHeapTests.cpp"
         "white_box/D3D12IndirectDrawBatchingTests.cpp"
         "white_box/D3D12ResidencyTests.cpp"
@@ -548,6 +551,7 @@ target_link_libraries(dawn_native_unittest_mocks PRIVATE
 set(unittest_sources
     "${Dawn_SOURCE_DIR}/src/utils/assert_test.cc"
     "${Dawn_SOURCE_DIR}/src/utils/heap_array_test.cc"
+    "${Dawn_SOURCE_DIR}/src/utils/json_test.cc"
     "${Dawn_SOURCE_DIR}/src/utils/numeric_test.cc"
     "${Dawn_SOURCE_DIR}/src/utils/saturating_test.cc"
     "${Dawn_SOURCE_DIR}/src/utils/span_tests.cc"
@@ -571,6 +575,8 @@ set(unittest_sources
     "unittests/EnumMaskIteratorTests.cpp"
     "unittests/EnumeratorTests.cpp"
     "unittests/ErrorTests.cpp"
+    "unittests/ExternalTextureParamsTests.cpp"
+    "unittests/FutureResultTests.cpp"
     "unittests/FeatureTests.cpp"
     "unittests/GPUInfoTests.cpp"
     "unittests/GetProcAddressTests.cpp"
@@ -610,6 +616,7 @@ set(unittest_sources
     "unittests/native/BlobCacheTests.cpp"
     "unittests/native/BlobTests.cpp"
     "unittests/native/BufferBaseTests.cpp"
+    "unittests/native/BufferTextureCopyOversizedRowTests.cpp"
     "unittests/native/CacheRequestTests.cpp"
     "unittests/native/CommandBufferEncodingTests.cpp"
     "unittests/native/CreatePipelineAsyncEventTests.cpp"
@@ -722,6 +729,7 @@ if (DAWN_ENABLE_VULKAN)
     list(APPEND unittest_sources
         "unittests/validation/YCbCrValidationTests.cpp"
         "unittests/vulkan/MemoryTypeSelectorTests.cpp"
+        "unittests/vulkan/VulkanInfoTests.cpp"
     )
     list(APPEND unittest_conditional_private_depends Vulkan::Headers)
 

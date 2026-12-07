@@ -147,6 +147,27 @@ ResourceHeapKind GetResourceHeapKind(wgpu::BufferUsage bufferUsage,
         return ResourceHeapKind::Default_OnlyBuffers;
     }
 }
+
+bool IsCPUAccessibleResourceHeapKind(ResourceHeapKind resourceHeapKind) {
+    switch (resourceHeapKind) {
+        case ResourceHeapKind::Upload_AllBuffersAndTextures:
+        case ResourceHeapKind::Upload_OnlyBuffers:
+        case ResourceHeapKind::Readback_AllBuffersAndTextures:
+        case ResourceHeapKind::Readback_OnlyBuffers:
+        case ResourceHeapKind::Custom_WriteBack_OnlyBuffers:
+        case ResourceHeapKind::Custom_WriteCombine_OnlyBuffers:
+            return true;
+        case ResourceHeapKind::Default_AllBuffersAndTextures:
+        case ResourceHeapKind::Default_OnlyBuffers:
+        case ResourceHeapKind::Default_OnlyNonRenderableOrDepthTextures:
+        case ResourceHeapKind::Default_OnlyRenderableOrDepthTextures:
+            return false;
+        case ResourceHeapKind::EnumCount:
+            break;
+    }
+    DAWN_UNREACHABLE();
+}
+
 }  // namespace
 
 // static
@@ -170,6 +191,11 @@ ResultOrError<Ref<Buffer>> Buffer::CreateFromSharedBufferMemory(
     Ref<Buffer> buffer = AcquireRef(new Buffer(device, descriptor));
     DAWN_TRY(buffer->InitializeAsExternalBuffer(memory->GetD3DResource(), descriptor));
     buffer->mSharedResourceMemoryContents = memory->GetContents();
+    // The D3D12 resource is placed at the start of the heap opened on the host memory, so the host
+    // memory is exactly what `ID3D12Resource::Map()` would return.
+    buffer->mHostMemory = memory->GetHostMemory();
+    DAWN_ASSERT(buffer->mHostMemory.empty() ||
+                buffer->mHostMemory.size() >= buffer->GetAllocatedSize());
     return buffer;
 }
 
@@ -245,9 +271,15 @@ MaybeError Buffer::Initialize(bool mappedAtCreation) {
             DAWN_UNREACHABLE();
     }
 
+    // Persistently mapped buffers are allocated as committed resources so that unmapping one of
+    // them never affects the memory of another buffer in the same heap.
+    mUsePersistentMapping = IsCPUAccessibleResourceHeapKind(resourceHeapKind) &&
+                            GetDevice()->IsToggleEnabled(
+                                Toggle::D3D12PersistentlyMapBuffersAndClearBufferBeforeDestroy);
     DAWN_TRY_ASSIGN(mResourceAllocation,
                     ToBackend(GetDevice())
-                        ->AllocateMemory(resourceHeapKind, resourceDescriptor, mLastState, 0));
+                        ->AllocateMemory(resourceHeapKind, resourceDescriptor, mLastState, 0,
+                                         mUsePersistentMapping));
 
     SetLabelImpl();
 
@@ -490,12 +522,24 @@ MaybeError Buffer::MapInternal(bool isWrite, size_t offset, size_t size, const c
     // evicted. This buffer should already have been made resident when it was created.
     TRACE_EVENT(DAWN_TRACE_CATEGORY(), "BufferD3D12::MapInternal");
 
-    if (mResourceAllocation.GetInfo().mMethod != AllocationMethod::kExternal) {
-        Heap* heap = ToBackend(mResourceAllocation.GetResourceHeap());
-        DAWN_TRY(ToBackend(GetDevice())->GetResidencyManager()->LockAllocation(heap));
+    // The host memory is always accessible by the CPU, and the heap opened on it is never evicted.
+    if (!mHostMemory.empty()) {
+        mMappedData = mHostMemory.first(checked_cast<size_t>(GetAllocatedSize()));
+        return {};
     }
 
-    D3D12_RANGE range = {offset, offset + size};
+    // A persistently mapped buffer stays mapped and locked resident after its first map.
+    if (!mMappedData.empty()) {
+        DAWN_ASSERT(mUsePersistentMapping);
+        return {};
+    }
+
+    Heap* lockedHeap = nullptr;
+    if (mResourceAllocation.GetInfo().mMethod != AllocationMethod::kExternal) {
+        lockedHeap = ToBackend(mResourceAllocation.GetResourceHeap());
+        DAWN_TRY(ToBackend(GetDevice())->GetResidencyManager()->LockAllocation(lockedHeap));
+    }
+
     // mappedPointer is the pointer to the start of the resource, irrespective of offset.
     // MSDN says (note the weird use of "never"):
     //
@@ -503,8 +547,20 @@ MaybeError Buffer::MapInternal(bool isWrite, size_t offset, size_t size, const c
     //   pReadRange.
     //
     // https://docs.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-id3d12resource-map
+    //
+    // A persistently mapped buffer may later be read in any range, so no read range is given.
+    D3D12_RANGE range = {offset, offset + size};
     void* mappedPointer = nullptr;
-    DAWN_TRY(CheckHRESULT(GetD3D12Resource()->Map(0, &range, &mappedPointer), contextInfo));
+    DAWN_TRY_WITH_CLEANUP(
+        CheckHRESULT(
+            GetD3D12Resource()->Map(0, mUsePersistentMapping ? nullptr : &range, &mappedPointer),
+            contextInfo),
+        {
+            // Release the residency lock taken above as the buffer is not mapped.
+            if (lockedHeap != nullptr) {
+                ToBackend(GetDevice())->GetResidencyManager()->UnlockAllocation(lockedHeap);
+            }
+        });
     // SAFETY: The pointer returned is for the actual memory of the resource and contains at least
     // GetAllocatedSize() bytes.
     mMappedData = DAWN_UNSAFE_BUFFERS(
@@ -551,6 +607,20 @@ MaybeError Buffer::FinalizeMapImpl(BufferState newState) {
 }
 
 void Buffer::UnmapImpl(BufferState oldState, BufferState newState) {
+    if (!mHostMemory.empty()) {
+        // The D3D12 resource is never mapped, see MapInternal().
+        mMappedData = {};
+        mWrittenMappedRange = {0, 0};
+        return;
+    }
+
+    if (mUsePersistentMapping) {
+        // The D3D12 resource stays mapped and locked resident until deferred resource destruction,
+        // so mMappedData is kept.
+        mWrittenMappedRange = {0, 0};
+        return;
+    }
+
     GetD3D12Resource()->Unmap(0, &mWrittenMappedRange);
     mMappedData = {};
     mWrittenMappedRange = {0, 0};
@@ -577,14 +647,21 @@ void Buffer::DestroyImpl(DestroyReason reason) {
     //   is implicitly destroyed. This case is thread-safe because there are no
     //   other threads using the buffer since there are no other live refs.
     if (!mMappedData.empty()) {
-        // If the buffer is currently mapped, unmap without flushing the writes to the GPU
-        // since the buffer cannot be used anymore. UnmapImpl checks mWrittenRange to know
-        // which parts to flush, so we set it to an empty range to prevent flushes.
+        // If the buffer is currently mapped (or persistently mapped, even if unmapped by the
+        // frontend), unmap without flushing the writes to the GPU since the buffer cannot be used
+        // anymore. UnmapImpl checks mWrittenMappedRange to know which parts to flush, so we set it
+        // to an empty range to prevent flushes.
         mWrittenMappedRange = {0, 0};
     }
     BufferBase::DestroyImpl(reason);
 
-    ToBackend(GetDevice())->DeallocateMemory(mResourceAllocation);
+    // Transfer the persistent mapping and residency lock to deferred destruction. Buffers without
+    // persistent mapping have been unmapped above, so mMappedData is empty for them.
+    DAWN_ASSERT(mUsePersistentMapping || mMappedData.empty());
+    ToBackend(GetDevice())
+        ->DeallocateMemory(mResourceAllocation,
+                           mUsePersistentMapping ? mMappedData : Span<std::byte>{});
+    mMappedData = {};
 
     if (mHostMappedDisposeCallback) {
         struct DisposeTask : TrackTaskCallback {
@@ -759,11 +836,14 @@ MaybeError Buffer::ClearBuffer(CommandRecordingContext* commandContext,
         // includes STORAGE.
         DAWN_TRY(device->GetDynamicUploader()->WithUploadReservation(
             size, kCopyBufferToBufferOffsetAlignment,
-            [&](UploadReservation reservation) -> MaybeError {
-                reservation.mappedData.FillBytes(std::byte(clearValue));
-                device->CopyFromStagingToBufferHelper(commandContext, reservation.buffer.Get(),
-                                                      reservation.offsetInBuffer, this, offset,
-                                                      size);
+            [&](UploadReservation& reservation) -> MaybeError {
+                reservation.GetMappedData().FillBytes(std::byte(clearValue));
+
+                StagingBuffer staging;
+                DAWN_TRY_ASSIGN(staging, reservation.FinishWrite());
+
+                device->CopyFromStagingToBufferHelper(commandContext, staging.buffer,
+                                                      staging.offsetInBuffer, this, offset, size);
                 return {};
             }));
     }

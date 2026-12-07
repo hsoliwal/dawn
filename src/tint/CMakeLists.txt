@@ -546,6 +546,14 @@ function(tint_target_add_external_dependencies TARGET KIND)
       target_link_libraries(${TARGET} PRIVATE ${CMAKE_DL_LIBS})
     elseif(${DEPENDENCY} STREQUAL "dxc-include")
       target_include_directories(${TARGET} PRIVATE "${DAWN_THIRD_PARTY_DIR}/directx-shader-compiler/src/include")
+      if(NOT WIN32)
+        # WinAdapter.h needs include for wsl/winadapter.h and include/wsl/stubs
+        # for rpcndr.h. Tint does not need the Direct3D headers in include/directx.
+        target_include_directories(${TARGET} PRIVATE
+          "${DAWN_THIRD_PARTY_DIR}/directx-headers/src/include"
+          "${DAWN_THIRD_PARTY_DIR}/directx-headers/src/include/wsl/stubs"
+        )
+      endif()
     elseif(${DEPENDENCY} STREQUAL "dxcompiler-for-fuzzer")
       if(TINT_BUILD_FUZZERS AND DAWN_USE_BUILT_DXC) # TODO: and target arch is not x86
         target_link_libraries(${TARGET} PRIVATE dxcompiler)

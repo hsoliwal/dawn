@@ -753,31 +753,32 @@ MaybeError CommandBuffer::RecordComputePass(CommandRecordingContext* commandCont
             case Command::Dispatch: {
                 DispatchCmd* dispatch = mCommands.NextCommand<DispatchCmd>();
 
+                const SyncScopeResourceUsage& scope =
+                    resourceUsage.dispatchUsages[currentDispatch++];
+
                 // Skip noop dispatches, it can causes issues on some systems.
                 if (dispatch->x == 0 || dispatch->y == 0 || dispatch->z == 0) {
                     break;
                 }
 
-                bindGroups.Apply(encoder);
-                storageBufferLengths.Apply(lastPipeline);
+                bindGroups.Apply(encoder, &immediates);
                 immediates.Apply(encoder, &storageBufferLengths);
-                MetalComputePassMakeResourcesResident(
-                    GetDevice(), encoder, resourceUsage.dispatchUsages[currentDispatch]);
+                MetalComputePassMakeResourcesResident(GetDevice(), encoder, scope);
 
                 [encoder dispatchThreadgroups:MTLSizeMake(dispatch->x, dispatch->y, dispatch->z)
                         threadsPerThreadgroup:lastPipeline->GetLocalWorkGroupSize()];
-                currentDispatch++;
                 break;
             }
 
             case Command::DispatchIndirect: {
                 DispatchIndirectCmd* dispatch = mCommands.NextCommand<DispatchIndirectCmd>();
 
-                bindGroups.Apply(encoder);
-                storageBufferLengths.Apply(lastPipeline);
+                const SyncScopeResourceUsage& scope =
+                    resourceUsage.dispatchUsages[currentDispatch++];
+
+                bindGroups.Apply(encoder, &immediates);
                 immediates.Apply(encoder, &storageBufferLengths);
-                MetalComputePassMakeResourcesResident(
-                    GetDevice(), encoder, resourceUsage.dispatchUsages[currentDispatch]);
+                MetalComputePassMakeResourcesResident(GetDevice(), encoder, scope);
 
                 Buffer* buffer = ToBackend(dispatch->indirectBuffer.Get());
                 buffer->TrackUsage();
@@ -786,7 +787,6 @@ MaybeError CommandBuffer::RecordComputePass(CommandRecordingContext* commandCont
                     dispatchThreadgroupsWithIndirectBuffer:indirectBuffer
                                       indirectBufferOffset:dispatch->indirectOffset
                                      threadsPerThreadgroup:lastPipeline->GetLocalWorkGroupSize()];
-                currentDispatch++;
                 break;
             }
 
@@ -1013,8 +1013,7 @@ MaybeError CommandBuffer::RecordRenderPass(
             case Command::Draw: {
                 DrawCmd* draw = iter->NextCommand<DrawCmd>();
 
-                bindGroups.Apply(encoder);
-                storageBufferLengths.Apply(lastPipeline);
+                bindGroups.Apply(encoder, &immediates);
                 immediates.Apply(encoder, &storageBufferLengths);
 
                 // The instance count must be non-zero, otherwise no-op
@@ -1041,8 +1040,7 @@ MaybeError CommandBuffer::RecordRenderPass(
             case Command::DrawIndexed: {
                 DrawIndexedCmd* draw = iter->NextCommand<DrawIndexedCmd>();
 
-                bindGroups.Apply(encoder);
-                storageBufferLengths.Apply(lastPipeline);
+                bindGroups.Apply(encoder, &immediates);
                 immediates.Apply(encoder, &storageBufferLengths);
 
                 // The index and instance count must be non-zero, otherwise no-op
@@ -1077,8 +1075,7 @@ MaybeError CommandBuffer::RecordRenderPass(
             case Command::DrawIndirect: {
                 DrawIndirectCmd* draw = iter->NextCommand<DrawIndirectCmd>();
 
-                bindGroups.Apply(encoder);
-                storageBufferLengths.Apply(lastPipeline);
+                bindGroups.Apply(encoder, &immediates);
                 immediates.Apply(encoder, &storageBufferLengths);
 
                 IndirectDrawMetadata::ValidatedIndirectDraw validatedDraw =
@@ -1099,8 +1096,7 @@ MaybeError CommandBuffer::RecordRenderPass(
             case Command::DrawIndexedIndirect: {
                 DrawIndexedIndirectCmd* draw = iter->NextCommand<DrawIndexedIndirectCmd>();
 
-                bindGroups.Apply(encoder);
-                storageBufferLengths.Apply(lastPipeline);
+                bindGroups.Apply(encoder, &immediates);
                 immediates.Apply(encoder, &storageBufferLengths);
 
                 IndirectDrawMetadata::ValidatedIndirectDraw validatedDraw =
@@ -1124,8 +1120,7 @@ MaybeError CommandBuffer::RecordRenderPass(
             case Command::MultiDrawIndirect: {
                 iter->NextCommand<MultiDrawIndirectCmd>();
 
-                bindGroups.Apply(encoder);
-                storageBufferLengths.Apply(lastPipeline);
+                bindGroups.Apply(encoder, &immediates);
                 immediates.Apply(encoder, &storageBufferLengths);
 
                 ExecuteMultiDraw(multiDrawExecutions[multiDrawIndex], encoder);
@@ -1135,8 +1130,7 @@ MaybeError CommandBuffer::RecordRenderPass(
             case Command::MultiDrawIndexedIndirect: {
                 iter->NextCommand<MultiDrawIndexedIndirectCmd>();
 
-                bindGroups.Apply(encoder);
-                storageBufferLengths.Apply(lastPipeline);
+                bindGroups.Apply(encoder, &immediates);
                 immediates.Apply(encoder, &storageBufferLengths);
 
                 ExecuteMultiDraw(multiDrawExecutions[multiDrawIndex], encoder);
@@ -1698,17 +1692,20 @@ MaybeError CommandBuffer::RecordWriteBuffer(CommandRecordingContext* commandCont
 
     DAWN_TRY(device->GetDynamicUploader()->WithUploadReservation(
         data.size(), kCopyBufferToBufferOffsetAlignment,
-        [&](UploadReservation reservation) -> MaybeError {
-            reservation.mappedData.CopyFrom(data);
+        [&](UploadReservation& reservation) -> MaybeError {
+            reservation.GetMappedData().CopyFrom(data);
+
+            StagingBuffer staging;
+            DAWN_TRY_ASSIGN(staging, reservation.FinishWrite());
+
             dstBuffer->EnsureDataInitializedAsDestination(commandContext, offset, data.size());
 
             dstBuffer->TrackUsage();
-            [commandContext->EnsureBlit()
-                   copyFromBuffer:ToBackend(reservation.buffer)->GetMTLBuffer()
-                     sourceOffset:reservation.offsetInBuffer
-                         toBuffer:dstBuffer->GetMTLBuffer()
-                destinationOffset:offset
-                             size:data.size()];
+            [commandContext->EnsureBlit() copyFromBuffer:ToBackend(staging.buffer)->GetMTLBuffer()
+                                            sourceOffset:staging.offsetInBuffer
+                                                toBuffer:dstBuffer->GetMTLBuffer()
+                                       destinationOffset:offset
+                                                    size:data.size()];
             return {};
         }));
     return {};

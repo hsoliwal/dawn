@@ -27,7 +27,10 @@
 
 #include "dawn/native/DawnNative.h"
 #include "dawn/native/MetalBackend.h"
+#include "src/dawn/native/Device.h"
 #include "src/dawn/tests/DawnTest.h"
+#include "src/dawn/utils/SystemUtils.h"
+#include "src/dawn/utils/WGPUHelpers.h"
 
 namespace dawn::native {
 namespace {
@@ -215,9 +218,109 @@ TEST_P(MetalBackendTests, MapAsyncOnFailedCommandBuffer) {
     }
 }
 
+// Tests that API calls made after a Metal command buffer fails (putting the device into
+// State::Disconnecting on the Metal completion thread) but before Tick() delivers the device lost
+// callback do not trigger spurious UncapturedError callbacks.
+TEST_P(MetalBackendTests, NoUncapturedErrorWhenDisconnectingFromExecutionError) {
+    bool deviceLostCalled = false;
+    EXPECT_CALL(mDeviceLostCallback, Call(CHandleIs(device.Get()), wgpu::DeviceLostReason::Unknown,
+                                          HasSubstr("Metal command buffer failed")))
+        .WillOnce([&](auto, auto, auto) { deviceLostCalled = true; });
+
+    wgpu::BufferDescriptor desc;
+    desc.size = 4;
+    desc.usage = wgpu::BufferUsage::CopySrc | wgpu::BufferUsage::CopyDst;
+    wgpu::Buffer src = device.CreateBuffer(&desc);
+    wgpu::Buffer dst = device.CreateBuffer(&desc);
+
+    wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+    encoder.CopyBufferToBuffer(src, 0, dst, 0, 4);
+    wgpu::CommandBuffer commands = encoder.Finish();
+
+    EnableErrorInjector();
+    InjectErrorAt(0u);
+
+    queue.Submit(1, &commands);
+
+    // Wait for Metal's CompletedHandler to run and move the device into State::Disconnecting
+    // without ticking Dawn yet, so the device lost callback has not fired.
+    while (FromAPI(device.Get())->GetState() != DeviceBase::State::Disconnecting) {
+        utils::USleep(100);
+    }
+    EXPECT_FALSE(deviceLostCalled);
+
+    // CreateBuffer, CreateCommandEncoder, Finish, and Submit are valid calls that fail
+    // ValidateIsAlive() in Disconnecting, routing "device is lost" errors through HandleError().
+    // Neither they nor InjectError() may call mDeviceErrorCallback (a StrictMock).
+    device.CreateBuffer(&desc);
+    wgpu::CommandEncoder encoder2 = device.CreateCommandEncoder();
+    wgpu::CommandBuffer commands2 = encoder2.Finish();
+    queue.Submit(1, &commands2);
+    device.InjectError(wgpu::ErrorType::Validation, "validation error");
+    device.InjectError(wgpu::ErrorType::OutOfMemory, "oom error");
+
+    while (!deviceLostCalled) {
+        WaitABit();
+    }
+}
+
 #endif  // defined(DAWN_ENABLE_ERROR_INJECTION)
 
 DAWN_INSTANTIATE_TEST(MetalBackendTests, MetalBackend());
+
+class MetalShaderValidationTests : public DawnTest {
+  protected:
+    void SetUp() override {
+        DawnTest::SetUp();
+        // Full backend validation = Metal API Validation + Metal Shader Validation
+        DAWN_TEST_UNSUPPORTED_IF(!IsFullBackendValidationEnabled());
+
+        // For some reason on our AMD bots, Shader Validation doesn't work (it doesn't print
+        // "Metal GPU Validation Enabled" like on other platforms).
+        DAWN_SUPPRESS_TEST_IF(IsAMD());
+    }
+};
+
+// Test that a Metal shader validation error (e.g. out-of-bounds access with robustness disabled)
+// triggers an unrecoverable execution error and loses the device.
+TEST_P(MetalShaderValidationTests, ShaderValidationErrorTriggersDeviceLost) {
+    bool deviceLostCalled = false;
+    EXPECT_CALL(mDeviceLostCallback, Call(CHandleIs(device.Get()), wgpu::DeviceLostReason::Unknown,
+                                          HasSubstr("Metal command buffer had validation log")))
+        .WillOnce([&](auto, auto, auto) { deviceLostCalled = true; });
+
+    wgpu::ComputePipelineDescriptor pipelineDesc;
+    pipelineDesc.compute.module = utils::CreateShaderModule(device, R"(
+        @group(0) @binding(0) var<storage, read_write> data : array<u32>;
+
+        @compute @workgroup_size(1)
+        fn main() {
+            var idx = 1000u;
+            data[idx] = 42u;
+        }
+    )");
+    wgpu::ComputePipeline pipeline = device.CreateComputePipeline(&pipelineDesc);
+
+    wgpu::Buffer buf = utils::CreateBufferFromData(device, wgpu::BufferUsage::Storage, {0u});
+    wgpu::BindGroup bindGroup =
+        utils::MakeBindGroup(device, pipeline.GetBindGroupLayout(0), {{0, buf}});
+
+    wgpu::CommandEncoder encoder = device.CreateCommandEncoder();
+    wgpu::ComputePassEncoder pass = encoder.BeginComputePass();
+    pass.SetPipeline(pipeline);
+    pass.SetBindGroup(0, bindGroup);
+    pass.DispatchWorkgroups(1);
+    pass.End();
+    wgpu::CommandBuffer commands = encoder.Finish();
+
+    queue.Submit(1, &commands);
+
+    while (!deviceLostCalled) {
+        WaitABit();
+    }
+}
+
+DAWN_INSTANTIATE_TEST(MetalShaderValidationTests, MetalBackend({"disable_robustness"}));
 
 }  // anonymous namespace
 }  // namespace dawn::native

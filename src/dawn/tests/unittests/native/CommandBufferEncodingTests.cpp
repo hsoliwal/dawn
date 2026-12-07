@@ -31,7 +31,6 @@
 #include <vector>
 
 #include "src/dawn/common/Enumerator.h"
-#include "src/dawn/native/BufferTextureCopyOversizedRow.h"
 #include "src/dawn/native/CommandBuffer.h"
 #include "src/dawn/native/Commands.h"
 #include "src/dawn/native/ComputePassEncoder.h"
@@ -219,6 +218,13 @@ TEST_F(CommandBufferEncodingTests, ComputePassEncoderIndirectDispatchStateRestor
         }
     };
 
+    auto ExpectSetValidationImmediates = [](CommandIterator* commands) {
+        const auto* cmd = commands->NextCommand<SetImmediatesCmd>();
+        commands->NextData<const std::byte>(cmd->size);
+        ASSERT_EQ(cmd->offset, 0u);
+        ASSERT_EQ(cmd->size, 6 * sizeof(uint32_t));
+    };
+
     auto ExpectSetValidationBindGroup = [&](CommandIterator* commands) {
         auto* cmd = commands->NextCommand<SetBindGroupCmd>();
         ASSERT_EQ(cmd->index, BindGroupIndex(0u));
@@ -245,6 +251,7 @@ TEST_F(CommandBufferEncodingTests, ComputePassEncoderIndirectDispatchStateRestor
 
             // Expect the validation.
             {Command::SetComputePipeline, ExpectSetValidationPipeline},
+            {Command::SetImmediates, ExpectSetValidationImmediates},
             {Command::SetBindGroup, ExpectSetValidationBindGroup},
             {Command::Dispatch, ExpectSetValidationDispatch},
 
@@ -258,6 +265,7 @@ TEST_F(CommandBufferEncodingTests, ComputePassEncoderIndirectDispatchStateRestor
 
             // Expect the validation.
             {Command::SetComputePipeline, ExpectSetValidationPipeline},
+            {Command::SetImmediates, ExpectSetValidationImmediates},
             {Command::SetBindGroup, ExpectSetValidationBindGroup},
             {Command::Dispatch, ExpectSetValidationDispatch},
 
@@ -276,6 +284,7 @@ TEST_F(CommandBufferEncodingTests, ComputePassEncoderIndirectDispatchStateRestor
 
             // Expect the validation.
             {Command::SetComputePipeline, ExpectSetValidationPipeline},
+            {Command::SetImmediates, ExpectSetValidationImmediates},
             {Command::SetBindGroup, ExpectSetValidationBindGroup},
             {Command::Dispatch, ExpectSetValidationDispatch},
 
@@ -464,9 +473,9 @@ TEST_F(CommandBufferEncodingTests, DanglingDestroyedBufferPointerT2B) {
 }
 
 // Verify that multi-slice CopyBufferToTexture and CopyTextureToBuffer with oversized bytesPerRow
-// (>= 256 KiB) are split into per-slice, per-row copy commands with 64-bit buffer offsets.
+// (> 256 KiB) are split into per-slice, per-row copy commands with 64-bit buffer offsets.
 TEST_F(CommandBufferEncodingTests, OversizedBytesPerRowSplitsCopyCommands) {
-    constexpr uint32_t kBytesPerRow = 1u << 18;  // 256 KiB
+    constexpr uint32_t kBytesPerRow = (1u << 18) + 256;  // > 256 KiB
     constexpr uint32_t kRowsPerImage = 3;
     constexpr uint64_t kBytesPerImage = uint64_t{kBytesPerRow} * kRowsPerImage;
     constexpr wgpu::Extent3D kCopySize = {2, 2, 2};
@@ -524,49 +533,6 @@ TEST_F(CommandBufferEncodingTests, OversizedBytesPerRowSplitsCopyCommands) {
         }
     }
     EXPECT_FALSE(commands->NextCommandId(&commandId));
-}
-
-// Directly test `NeedsBufferTextureCopySplitForOversizedRow` thresholds without command mocking.
-TEST(BufferTextureCopyOversizedRowTests, NeedsSplit) {
-    constexpr TypedTexelBlockInfo kBlock32B{32, TexelCount{1u}, TexelCount{1u}};
-    constexpr TypedTexelBlockInfo kRGBA32{16, TexelCount{1u}, TexelCount{1u}};
-    constexpr TypedTexelBlockInfo kRGBA8{4, TexelCount{1u}, TexelCount{1u}};
-    constexpr TypedTexelBlockInfo kR8{1, TexelCount{1u}, TexelCount{1u}};
-    constexpr BlockExtent3D kSingleSlice{BlockCount{2u}, BlockCount{2u}, BlockCount{1u}};
-    constexpr BlockExtent3D kMultiSlice{BlockCount{2u}, BlockCount{2u}, BlockCount{2u}};
-
-    auto MakeCopy = [](uint32_t blocksPerRow, uint32_t rowsPerImage) {
-        BufferCopy copy;
-        copy.blocksPerRow = BlockCount{blocksPerRow};
-        copy.rowsPerImage = BlockCount{rowsPerImage};
-        return copy;
-    };
-
-    // bytesPerRow threshold (256 KiB == 16384 RGBA32 blocks, or 8192 32-byte blocks where
-    // texelsPerRow == 8192 < 16384).
-    EXPECT_FALSE(
-        NeedsBufferTextureCopySplitForOversizedRow(MakeCopy(16383, 2), kSingleSlice, kRGBA32));
-    EXPECT_TRUE(
-        NeedsBufferTextureCopySplitForOversizedRow(MakeCopy(16384, 2), kSingleSlice, kRGBA32));
-    EXPECT_FALSE(
-        NeedsBufferTextureCopySplitForOversizedRow(MakeCopy(8191, 2), kSingleSlice, kBlock32B));
-    EXPECT_TRUE(
-        NeedsBufferTextureCopySplitForOversizedRow(MakeCopy(8192, 2), kSingleSlice, kBlock32B));
-
-    // texelsPerRow threshold (16384 R8 blocks, even though bytesPerRow == 16 KiB < 256 KiB).
-    EXPECT_FALSE(NeedsBufferTextureCopySplitForOversizedRow(MakeCopy(16383, 2), kSingleSlice, kR8));
-    EXPECT_TRUE(NeedsBufferTextureCopySplitForOversizedRow(MakeCopy(16384, 2), kSingleSlice, kR8));
-
-    // bytesPerImage threshold (256 MiB == 64 RGBA8 blocks/row * 2^20 rows/image) applies only to
-    // multi-slice copies, and handles max `uint32_t` layout strides without `uint64_t` overflow.
-    EXPECT_FALSE(NeedsBufferTextureCopySplitForOversizedRow(MakeCopy(64, 0x0010'0000), kSingleSlice,
-                                                            kRGBA8));
-    EXPECT_FALSE(
-        NeedsBufferTextureCopySplitForOversizedRow(MakeCopy(64, 0x000F'FFFF), kMultiSlice, kRGBA8));
-    EXPECT_TRUE(
-        NeedsBufferTextureCopySplitForOversizedRow(MakeCopy(64, 0x0010'0000), kMultiSlice, kRGBA8));
-    EXPECT_TRUE(NeedsBufferTextureCopySplitForOversizedRow(MakeCopy(0xFFFF'FFFFu / 4, 0xFFFF'FFFFu),
-                                                           kMultiSlice, kRGBA8));
 }
 
 }  // anonymous namespace

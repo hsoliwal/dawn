@@ -62,7 +62,18 @@ namespace dawn::native::vulkan {
 
 namespace {
 
-gpu_info::DriverVersion DecodeVulkanDriverVersion(uint32_t vendorID, uint32_t versionRaw) {
+gpu_info::DriverVersion DecodeVulkanDriverVersion(const VulkanDeviceInfo& deviceInfo) {
+    const uint32_t vendorID = deviceInfo.properties.vendorID;
+    const uint32_t versionRaw = deviceInfo.properties.driverVersion;
+
+    // Check Mesa first. It can cover many GPUs including the exceptional
+    // cases below.
+    if (deviceInfo.IsMesaDriver()) {
+        return {static_cast<uint16_t>(versionRaw >> 22),
+                static_cast<uint16_t>((versionRaw >> 12) & 0x3FF),
+                static_cast<uint16_t>(versionRaw & 0xFFF)};
+    }
+
     gpu_info::DriverVersion driverVersion;
     switch (vendorID) {
         case gpu_info::kVendorID_Nvidia:
@@ -114,6 +125,9 @@ bool VKComponentTypeToWGPUSubgroupMatrixComponentType(
             return true;
         case VK_COMPONENT_TYPE_SINT8_KHR:
             *wgpuComponentType = wgpu::SubgroupMatrixComponentType::I8;
+            return true;
+        case VK_COMPONENT_TYPE_BFLOAT16_KHR:
+            *wgpuComponentType = wgpu::SubgroupMatrixComponentType::Bf16;
             return true;
         default:
             return false;
@@ -180,14 +194,13 @@ bool PhysicalDevice::IsTextureCompressionASTCSliced3DSupported(VkFormat format) 
 MaybeError PhysicalDevice::InitializeImpl() {
     DAWN_TRY_ASSIGN(mDeviceInfo, GatherDeviceInfo(*this));
 
-    mDriverVersion = DecodeVulkanDriverVersion(mDeviceInfo.properties.vendorID,
-                                               mDeviceInfo.properties.driverVersion);
+    mDriverVersion = DecodeVulkanDriverVersion(mDeviceInfo);
     const std::string driverVersionStr = mDriverVersion.ToString();
 
     // Disable Vulkan adapter on Windows Intel driver < 30.0.101.2111 due to flaky
     // issues.
     const gpu_info::IntelWindowsDriverVersion kDriverVersion({30, 0, 101, 2111});
-    if (IsWindows() && gpu_info::IsIntel(mDeviceInfo.properties.vendorID) &&
+    if (IsWindows() && !IsMesaDriver() && gpu_info::IsIntel(mDeviceInfo.properties.vendorID) &&
         gpu_info::IntelWindowsDriverVersion(mDriverVersion) < kDriverVersion) {
         return DAWN_UNRECOVERABLE_ERROR(
             "Disable Intel Vulkan adapter on Windows driver version %s. See "
@@ -1029,15 +1042,22 @@ void PhysicalDevice::SetupBackendAdapterToggles(dawn::platform::Platform* platfo
     // because they affect whether or not the MSAARenderToSingleSampled feature is available.
 
     // Use dynamic rendering by default if the corresponding extension is available.
-    // Also disable on older Intel devices, ARM Mali-G68 devices, and PowerVR devices, all of which
-    // have been observed to have driver issues with the dynamic rendering path.
     if (!GetDeviceInfo().HasExt(DeviceExt::DynamicRendering) ||
-        GetDeviceInfo().dynamicRenderingFeatures.dynamicRendering == VK_FALSE ||
-        (gpu_info::IsIntel(GetVendorId()) &&
-         gpu_info::GetIntelGen(GetVendorId(), GetDeviceId()) <= gpu_info::IntelGen::Gen9) ||
-        (gpu_info::IsARM(GetVendorId()) && gpu_info::IsMaliG68(GetDeviceId())) ||
-        gpu_info::IsImgTec(GetVendorId())) {
+        GetDeviceInfo().dynamicRenderingFeatures.dynamicRendering == VK_FALSE) {
         adapterToggles->ForceSet(Toggle::VulkanUseDynamicRendering, false);
+    } else if ((gpu_info::IsIntel(GetVendorId()) &&
+                gpu_info::GetIntelGen(GetVendorId(), GetDeviceId()) <= gpu_info::IntelGen::Gen9) ||
+               (gpu_info::IsARM(GetVendorId()) && gpu_info::IsMaliG68(GetDeviceId())) ||
+               gpu_info::IsImgTec(GetVendorId())) {
+        // Disable by default on older Intel devices, ARM Mali-G68 devices (crbug.com/486866985),
+        // and PowerVR devices (crbug.com/529878021), which have driver issues with dynamic
+        // rendering.
+        adapterToggles->Default(Toggle::VulkanUseDynamicRendering, false);
+    } else if (MayBeArmProprietary() &&
+               GetDriverVersion() < gpu_info::DriverVersion({52, 0, 0, 0})) {
+        // ARM Mali proprietary drivers prior to r52p0 suffer from a VkImageView handle-reuse
+        // subpass caching bug under dynamic rendering (crbug.com/356051947, crbug.com/592015989).
+        adapterToggles->Default(Toggle::VulkanUseDynamicRendering, false);
     } else {
         adapterToggles->Default(Toggle::VulkanUseDynamicRendering, true);
     }
@@ -1080,17 +1100,35 @@ void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platfor
         // modifies other components of a vector when one of the components is nan.
         deviceToggles->Default(Toggle::ScalarizeMaxMinClamp, true);
 
+        // crbug.com/584989425: Adreno 7xx fails to link shaders that store the entire ClipDistance
+        // output array at once. Work around the driver bug by storing each element separately.
+        deviceToggles->Default(Toggle::VulkanScalarizeClipDistances, IsAdreno7xx());
+
         // Qualcomm's shader compiler returns an internal error when binding_array<texture*> is
         // passed by argument to functions.
         deviceToggles->Default(Toggle::VulkanDirectVariableAccessTransformHandle, true);
 
-        // Qualcomm has compiler error only in 32 bit. Modern devices (64 bit, adreno 8xx) do not
-        // exhibit this compiler error.
-#if DAWN_PLATFORM_IS(32_BIT)
+        // crbug.com/465179684, crbug.com/590462414: Qualcomm's shader compiler fails on
+        // textureSampleCompare(Level) with texture_depth_cube_array on multiple devices.
+        // TODO(crbug.com/590462414): Narrow this by driver version once the affected range and a
+        // fixed driver are confirmed.
         deviceToggles->Default(Toggle::VulkanSampleCompareDepthCubeArrayWorkaround, true);
-#endif
         // crbug.com/469328925
         deviceToggles->Default(Toggle::VulkanSampleCompare2DWorkaround, true);
+
+        // crbug.com/587337006: Qualcomm's shader compiler fails on some dynamically indexed reads
+        // of boolean vectors.
+        // TODO(crbug.com/587337006): Gate this on driver version once a fixed driver is available.
+        deviceToggles->Default(Toggle::PolyfillBoolVecDynamicLoad, true);
+
+        // crbug.com/590811404: Qualcomm's shader compiler fails when optimizing nested aggregate
+        // OpCompositeConstruct instructions.
+        // TODO(crbug.com/590811404): Gate this on driver version once a fixed driver is available.
+        deviceToggles->Default(Toggle::VulkanPolyfillNestedAggregateConstruct, true);
+
+        // crbug.com/592333142: Qualcomm's shader compiler crashes on some pow() calls.
+        // TODO(crbug.com/593149887): Gate this on driver version once a fixed driver is available.
+        deviceToggles->Default(Toggle::PolyfillPow, true);
     }
 
     if (MayBeImaginationProprietary()) {
@@ -1104,6 +1142,20 @@ void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platfor
         // crbug.com/497202432 - Driver bug in when POT-rounded 3D texture footprint is >= 4 GiB.
         // TODO(https://crbug.com/497202432): Limit this to old drivers once there's a driver fix.
         deviceToggles->Default(Toggle::Limit3DTexturePotFootprintTo4GB, true);
+
+        // crbug.com/589728740 - Driver bug in SplitSampleRateCalc / LivenessDF when splitting
+        // multisampled sample-rate fragment shaders.
+        // TODO(https://crbug.com/589728740): Limit this to old drivers once there's a driver fix.
+        deviceToggles->Default(Toggle::VulkanGuardSampleRateFragmentShaders, true);
+
+        // crbug.com/588514168 - Driver returns wrong values for dynamically indexed reads of
+        // boolean vectors.
+        deviceToggles->Default(Toggle::PolyfillBoolVecDynamicLoad, true);
+
+        // crbug.com/591192563 - Driver SPIR-V compiler mishandles zero matrix constants inside
+        // structs decorated with explicit matrix layout.
+        // TODO(https://crbug.com/591192563): Limit this to old drivers once there's a driver fix.
+        deviceToggles->Default(Toggle::VulkanForkExplicitLayoutMatrixStructs, true);
     }
 
     // AMD Mesa front end optimizer bug for unary negation and abs.
@@ -1147,10 +1199,22 @@ void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platfor
         if (GetDriverVersion() >= kWaitIdleBadDriver && GetDriverVersion() < kWaitIdleGoodDriver) {
             deviceToggles->Default(Toggle::VulkanSleepAfterLostDeviceWait, true);
         }
+
+        // crbug.com/589368929: Guard dynamic control-flow conditions with a non-constant zero
+        // immediate to work around a use-after-free in Mali's CodeGenPrepare when all incoming
+        // values of a PHI fold to zero.
+        // TODO(https://crbug.com/589368929): Limit this to old drivers once there's a driver fix.
+        deviceToggles->Default(Toggle::VulkanGuardControlFlowConditions, true);
     }
 
     if (IsAndroidSamsung() || IsAndroidQualcomm() || IsAndroidHuawei()) {
         deviceToggles->Default(Toggle::IgnoreImportedAHardwareBufferVulkanImageSize, true);
+    }
+
+    if (IsAndroidQualcomm()) {
+        // Pass matrices to user functions by pointer on Qualcomm devices to work around a known
+        // bug. See crbug.com/tint/2045.
+        deviceToggles->Default(Toggle::VulkanPassMatrixByPointer, true);
     }
 
     if (gpu_info::IsHuaweiMaleoon(GetVendorId(), GetDeviceId())) {
@@ -1214,16 +1278,20 @@ void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platfor
         // chromium:448873316: Non-scalar (vector) saturate from uniform fails.
         deviceToggles->Default(Toggle::SaturateAsMinMaxF16, true);
 
-        if (gpu_info::IsIntelGen12LP(GetVendorId(), GetDeviceId())) {
-            // dawn:1688: Intel Mesa driver has a bug about reusing the VkDeviceMemory that was
-            // previously bound to a 2D VkImage. To work around that bug we have to disable the
-            // resource sub-allocation for 2D textures with CopyDst or RenderAttachment usage.
+        if (gpu_info::IsIntelGen9(GetVendorId(), GetDeviceId()) ||
+            gpu_info::IsIntelGen12LP(GetVendorId(), GetDeviceId())) {
+            // dawn:1688, crbug.com/586761510: Intel Mesa driver has a bug about reusing the
+            // VkDeviceMemory that was previously bound to a 2D VkImage. To work around that bug we
+            // have to disable the resource sub-allocation for 2D textures with CopyDst or
+            // RenderAttachment usage.
             const gpu_info::DriverVersion kBuggyDriverVersion = {21, 3, 6, 0};
             if (GetDriverVersion() >= kBuggyDriverVersion) {
                 deviceToggles->Default(
                     Toggle::DisableSubAllocationFor2DTextureWithCopyDstOrRenderAttachment, true);
             }
+        }
 
+        if (gpu_info::IsIntelGen12LP(GetVendorId(), GetDeviceId())) {
             // chromium:1361662: Mesa driver has a bug clearing R8 mip-leveled textures on Intel
             // Gen12 GPUs. Work around it by clearing the whole texture as soon as they are created.
             const gpu_info::DriverVersion kFixedDriverVersion = {23, 1, 0, 0};
@@ -1250,9 +1318,16 @@ void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platfor
     }
 
     if (IsWindows() && gpu_info::IsIntel(GetVendorId())) {
+        // Dynamically indexed reads on boolean vectors return wrong values on Intel Windows Vulkan
+        // (crbug.com/588514168).
+        deviceToggles->Default(Toggle::PolyfillBoolVecDynamicLoad, true);
         // Dynamically indexed stores on boolean vectors cause crashes on Intel Windows Vulkan
         // (crbug.com/556809584).
         deviceToggles->Default(Toggle::PolyfillBoolVecDynamicStore, true);
+
+        // Multi-layer buffer-to-texture copies from host-visible buffers with bytesPerRow >= 16 KiB
+        // can hang or crash the GPU driver on Intel Windows Vulkan (crbug.com/590790716).
+        deviceToggles->Default(Toggle::VulkanSplitBufferTextureCopyForArrayLayers, true);
     }
 
     // The environment can request to various options for depth-stencil formats that could be
@@ -1364,9 +1439,16 @@ void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platfor
 
     // Enable the integer range analysis for shader robustness by default if the corresponding
     // platform feature is enabled.
-    deviceToggles->Default(
-        Toggle::EnableIntegerRangeAnalysisInRobustness,
-        platform->IsFeatureEnabled(platform::Features::kWebGPUEnableRangeAnalysisForRobustness));
+    // TODO(https://crbug.com/593073046): Disabled on AMD Mesa due to a driver bug when integer
+    // range analysis omits clamping on array accesses. Can be re-enabled when we have a driver
+    // version to gate against.
+    if (IsAmdMesa()) {
+        deviceToggles->ForceSet(Toggle::EnableIntegerRangeAnalysisInRobustness, false);
+    } else {
+        deviceToggles->Default(Toggle::EnableIntegerRangeAnalysisInRobustness,
+                               platform->IsFeatureEnabled(
+                                   platform::Features::kWebGPUEnableRangeAnalysisForRobustness));
+    }
 
     // TODO(https://issues.chromium.org/498659375): Re-enable on Android ARM.
     // Disable SPIR-V 1.4 on Adreno 7xx devices due to a driver bug with OpCopyLogical on structs
@@ -1406,6 +1488,57 @@ void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platfor
         }
     }
 
+    // Enable float controls2 over float controls, except on Imagination and Nvidia.
+    bool setFC2_32Bit = false;
+    bool setFC2_16Bit = false;
+    bool setFC_32Bit = false;
+    bool setFC_16Bit = false;
+    if (GetDeviceInfo().HasExt(DeviceExt::ShaderFloatControls)) {
+        const bool preserve32Bit =
+            GetDeviceInfo().floatControlsProperties.shaderSignedZeroInfNanPreserveFloat32 ==
+            VK_TRUE;
+        const bool preserve16Bit =
+            GetDeviceInfo().floatControlsProperties.shaderSignedZeroInfNanPreserveFloat16 ==
+            VK_TRUE;
+
+        // TODO(590533194): re-enable IMG when the bug is fixed.
+        // TODO(590821313): re-enable Nvidia when the bug is fixed.
+        if (GetDeviceInfo().HasExt(DeviceExt::FloatControls2) &&
+            GetDeviceInfo().floatControls2Features.shaderFloatControls2 == VK_TRUE &&
+            !(IsAndroidImgTec() || IsNvidia())) {
+            if (preserve32Bit) {
+                setFC2_32Bit = true;
+                deviceToggles->Default(Toggle::SpirvFloatControls2_32bit, true);
+            }
+            if (preserve16Bit) {
+                setFC2_16Bit = true;
+                deviceToggles->Default(Toggle::SpirvFloatControls2_16bit, true);
+            }
+        } else {
+            if (preserve32Bit && !IsSwiftshader()) {
+                setFC_32Bit = true;
+                deviceToggles->Default(Toggle::SpirvFloatControls32bit, true);
+            }
+            if (preserve16Bit) {
+                setFC_16Bit = true;
+                deviceToggles->Default(Toggle::SpirvFloatControls16bit, true);
+            }
+        }
+    }
+
+    if (!setFC2_32Bit) {
+        deviceToggles->ForceSet(Toggle::SpirvFloatControls2_32bit, false);
+    }
+    if (!setFC2_16Bit) {
+        deviceToggles->ForceSet(Toggle::SpirvFloatControls2_16bit, false);
+    }
+    if (!setFC_32Bit) {
+        deviceToggles->ForceSet(Toggle::SpirvFloatControls32bit, false);
+    }
+    if (!setFC_16Bit) {
+        deviceToggles->ForceSet(Toggle::SpirvFloatControls16bit, false);
+    }
+
     // Vulkan waiting is already thread safe.
     deviceToggles->Default(Toggle::WaitIsThreadSafe, true);
 
@@ -1428,6 +1561,12 @@ void PhysicalDevice::SetupBackendDeviceToggles(dawn::platform::Platform* platfor
         deviceToggles->ForceSet(Toggle::VulkanUseRasterizationOrderAttachmentAccess, false);
     } else {
         deviceToggles->Default(Toggle::VulkanUseRasterizationOrderAttachmentAccess, true);
+    }
+
+    // Work around a Mesa SPIR-V to NIR bug where it incorrectly lowers some
+    // matrix multiply operations.  TODO(crbug.com/591905810)
+    if (IsMesaDriver() && GetDriverVersion() < gpu_info::DriverVersion({27, 0, 0})) {
+        deviceToggles->Default(Toggle::VulkanDisguiseTransposeMatrixMultiply, true);
     }
 }
 
@@ -1546,6 +1685,14 @@ bool PhysicalDevice::IsAdreno7xx() const {
 bool PhysicalDevice::IsPixel10() const {
     // Pixel 10 is the only device seen with PowerVR D-Series DXT-48-1536 so far.
     return IsAndroidImgTec() && GetDeviceId() == 0x71061212;
+}
+
+bool PhysicalDevice::IsNvidia() const {
+    return gpu_info::IsNvidia(GetVendorId());
+}
+
+bool PhysicalDevice::IsMesaDriver() const {
+    return mDeviceInfo.IsMesaDriver();
 }
 
 bool PhysicalDevice::IsIntelMesa() const {

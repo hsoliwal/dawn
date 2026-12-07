@@ -47,6 +47,7 @@
 #include "src/dawn/native/BindGroup.h"
 #include "src/dawn/native/BlitBufferToDepthStencil.h"
 #include "src/dawn/native/Buffer.h"
+#include "src/dawn/native/BufferTextureCopyOversizedRow.h"
 #include "src/dawn/native/CommandBuffer.h"
 #include "src/dawn/native/CommandEncoder.h"
 #include "src/dawn/native/CommandValidation.h"
@@ -368,17 +369,48 @@ MaybeUnknownError QueueBase::WriteTextureInternal(const TexelCopyTextureInfo* de
         return {};
     }
 
-    const TexelBlockInfo& blockInfo = GetBlockInfo(destination);
+    const TypedTexelBlockInfo& blockInfo = GetBlockInfo(destination);
     TexelCopyBufferLayout layout = dataLayout;
-    ApplyDefaultTexelCopyBufferLayoutOptions(&layout, blockInfo, *writeSize);
-    DAWN_TRY(WriteTextureImpl(destination, data, layout, *writeSize));
-    return {};
+    ApplyDefaultTexelCopyBufferLayoutOptions(&layout, blockInfo.ToTexelBlockInfo(), *writeSize);
+
+    const BlockExtent3D blockWriteSize = blockInfo.ToBlock(*writeSize);
+    const uint32_t compactBytesPerRow =
+        checked_cast<uint32_t>(blockInfo.ToBytes(blockWriteSize.width));
+    const uint32_t compactRowsPerImage = dchecked_cast<uint32_t>(blockWriteSize.height);
+
+    // Clamp unused strides on single-layer or single-row writes so arbitrary large values (valid
+    // per WebGPU when unused) do not cause integer overflows during upload.
+    if (blockWriteSize.depthOrArrayLayers == BlockCount{1u}) {
+        layout.rowsPerImage = compactRowsPerImage;
+        if (blockWriteSize.height == BlockCount{1u}) {
+            layout.bytesPerRow = compactBytesPerRow;
+        }
+    }
+
+    // Backends with persistently mapped staging buffers (D3D12, Vulkan, Metal) always upload via a
+    // staging buffer. Other backends (D3D11, OpenGL, WGPU) normally upload directly from caller
+    // memory via WriteTextureImpl, falling back to the staging path when caller strides or
+    // dimensions are oversized so the staging path can compact padding and handle splitting in
+    // DeviceBase::CopyFromStagingToTexture.
+    if (GetDevice()->SupportsPersistentlyMappedStagingBuffer() ||
+        NeedsBufferTextureCopySplitForOversizedRow(layout, blockWriteSize, blockInfo)) {
+        return WriteTextureUsingStagingBuffer(destination, data, layout, *writeSize);
+    } else {
+        return WriteTextureImpl(destination, data, layout, *writeSize);
+    }
 }
 
 MaybeError QueueBase::WriteTextureImpl(const TexelCopyTextureInfo& destination,
                                        Span<const std::byte> data,
                                        const TexelCopyBufferLayout& dataLayout,
                                        const Extent3D& writeSizePixel) {
+    DAWN_UNREACHABLE();
+}
+
+MaybeError QueueBase::WriteTextureUsingStagingBuffer(const TexelCopyTextureInfo& destination,
+                                                     Span<const std::byte> data,
+                                                     const TexelCopyBufferLayout& dataLayout,
+                                                     const Extent3D& writeSizePixel) {
     const TypedTexelBlockInfo& blockInfo = GetBlockInfo(destination);
     BlockExtent3D writeSize = blockInfo.ToBlock(writeSizePixel);
 
@@ -408,14 +440,17 @@ MaybeError QueueBase::WriteTextureImpl(const TexelCopyTextureInfo& destination,
     }
 
     return GetDevice()->GetDynamicUploader()->WithUploadReservation(
-        packedDataSize, offsetAlignment, [&](UploadReservation reservation) -> MaybeError {
+        packedDataSize, offsetAlignment, [&](UploadReservation& reservation) -> MaybeError {
             CopyTextureData(
-                reservation.mappedData, data.subspan(checked_cast<size_t>(dataLayout.offset)),
+                reservation.GetMappedData(), data.subspan(checked_cast<size_t>(dataLayout.offset)),
                 writeSizePixel.depthOrArrayLayers, dchecked_cast<uint32_t>(rowsPerImage),
                 dataLayout.rowsPerImage, bytesPerRow, alignedBytesPerRow, dataLayout.bytesPerRow);
 
+            StagingBuffer staging;
+            DAWN_TRY_ASSIGN(staging, reservation.FinishWrite());
+
             TexelCopyBufferLayout passDataLayout = dataLayout;
-            passDataLayout.offset = reservation.offsetInBuffer;
+            passDataLayout.offset = staging.offsetInBuffer;
             passDataLayout.bytesPerRow = alignedBytesPerRow;
             passDataLayout.rowsPerImage = dchecked_cast<uint32_t>(rowsPerImage);
 
@@ -425,7 +460,7 @@ MaybeError QueueBase::WriteTextureImpl(const TexelCopyTextureInfo& destination,
             textureCopy.origin = destination.origin;
             textureCopy.aspect = ConvertAspect(format, destination.aspect);
 
-            return GetDevice()->CopyFromStagingToTexture(reservation.buffer.Get(), passDataLayout,
+            return GetDevice()->CopyFromStagingToTexture(staging.buffer, passDataLayout,
                                                          textureCopy, writeSizePixel);
         });
 }
