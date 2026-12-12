@@ -264,9 +264,21 @@ static std::ostream& operator<<(std::ostream& out, UTF8Case c) {
         if (i > 0) {
             out << ", ";
         }
-        out << "0x" << std::hex << std::setfill('0') << std::setw(2) << c.string[i];
+        out << "0x" << std::hex << std::setfill('0') << std::setw(2)
+            << static_cast<unsigned>(c.string[i]);
     }
     return out;
+}
+
+TEST(UTF8CaseTest, PrintsBytesAsHex) {
+    EXPECT_EQ(::testing::PrintToString(UTF8Case{{}, {}}), "");
+    constexpr char kHexDigits[] = "0123456789abcdef";
+    for (unsigned i = 0; i < 256; i++) {
+        const std::string expected{'0', 'x', kHexDigits[i >> 4], kHexDigits[i & 0xf]};
+        EXPECT_EQ(::testing::PrintToString(UTF8Case{{static_cast<uint8_t>(i)}, {}}), expected);
+    }
+    EXPECT_EQ(::testing::PrintToString(UTF8Case{{0x00, 0x22, 0x26, 0x3c, 0xe0, 0xa4, 0xa8}, {}}),
+              "0x00, 0x22, 0x26, 0x3c, 0xe0, 0xa4, 0xa8");
 }
 
 class UTF8Test : public testing::TestWithParam<UTF8Case> {};
