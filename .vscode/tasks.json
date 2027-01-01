@@ -1,51 +1,21 @@
 {
-    // See https://go.microsoft.com/fwlink/?LinkId=733558
-    // for the documentation about the tasks.json format
-    // Available variables which can be used inside of strings.
-    // ${workspaceRoot}: the root folder of the team
-    // ${file}: the current opened file
-    // ${fileBasename}: the current opened file's basename
-    // ${fileDirname}: the current opened file's dirname
-    // ${fileExtname}: the current opened file's extension
-    // ${cwd}: the current working directory of the spawned process
     "version": "2.0.0",
     "tasks": [
-        // Invokes ninja in the 'out/active' directory, which is created with
-        // the 'gn gen' task (see below).
         {
             "label": "build",
+            "detail": "Build the active native CMake configuration.",
             "group": {
                 "kind": "build",
                 "isDefault": true
             },
-            "type": "shell",
-            "linux": {
-                "command": "sh",
-                "args": [
-                    "-c",
-                    "ninja && echo Done"
-                ],
-            },
-            "osx": {
-                "command": "sh",
-                "args": [
-                    "-c",
-                    "ninja && echo Done"
-                ],
-            },
-            "windows": {
-                "command": "/C",
-                "args": [
-                    "ninja && echo Done",
-                ],
-                "options": {
-                    "shell": {
-                        "executable": "cmd"
-                    },
-                }
-            },
+            "type": "process",
+            "command": "cmake",
+            "args": [
+                "--build",
+                "out/active"
+            ],
             "options": {
-                "cwd": "${workspaceRoot}/out/active",
+                "cwd": "${workspaceFolder}"
             },
             "presentation": {
                 "echo": false,
@@ -53,7 +23,7 @@
                 "focus": false,
                 "panel": "shared",
                 "showReuseMessage": false,
-                "clear": true,
+                "clear": true
             },
             "problemMatcher": {
                 "owner": "cpp",
@@ -68,100 +38,81 @@
                 }
             }
         },
-        // Generates a GN build directory at 'out/<build-type>' with the
-        // is_debug argument set to to true iff the build-type is Debug.
-        // A symbolic link to this build directory is created at 'out/active'
-        // which is used to track the active build directory.
         {
             "label": "setup build",
-            "type": "shell",
-            "command": "./tools/setup-build",
+            "detail": "Configure the native CMake build using the existing Bash helper.",
+            "type": "process",
+            "command": "bash",
             "args": [
-                "${input:buildSystem}",
+                "./tools/setup-build",
+                "cmake",
                 "${input:buildType}",
-                "${input:buildArch}",
+                "${input:buildArch}"
             ],
             "options": {
-                "cwd": "${workspaceRoot}"
+                "cwd": "${workspaceFolder}"
             },
-            "problemMatcher": [],
+            "problemMatcher": []
         },
-        // Rebases the current branch on to origin/main and then calls
-        // `gclient sync`.
         {
             "label": "sync",
-            "type": "shell",
-            "linux": {
-                "command": "sh",
-                "args": [
-                    "-c",
-                    "git fetch origin && git rebase origin/main && gclient sync && echo Done"
-                ],
-            },
-            "osx": {
-                "command": "sh",
-                "args": [
-                    "-c",
-                    "git fetch origin && git rebase origin/main && gclient sync && echo Done"
-                ],
-            },
-            "windows": {
-                "command": "/C",
-                "args": [
-                    "git fetch origin && git rebase origin/main && gclient sync && echo Done",
-                ],
-                "options": {
-                    "shell": {
-                        "executable": "cmd"
-                    },
-                }
-            },
-            "options": {
-                "cwd": "${workspaceRoot}"
-            },
-            "problemMatcher": [],
+            "detail": "Fetch refs and the checkout's pinned native dependencies without changing branch history.",
+            "dependsOrder": "sequence",
+            "dependsOn": [
+                "fetch origin",
+                "fetch native dependencies"
+            ],
+            "problemMatcher": []
         },
-        // Pushes the changes at HEAD to gerrit for review
         {
-            "label": "push",
-            "type": "shell",
-            "command": "./tools/push-to-gerrit",
+            "label": "fetch origin",
+            "type": "process",
+            "command": "git",
+            "args": [
+                "fetch",
+                "origin"
+            ],
             "options": {
-                "cwd": "${workspaceRoot}"
+                "cwd": "${workspaceFolder}"
             },
-            "problemMatcher": [],
+            "problemMatcher": []
         },
+        {
+            "label": "fetch native dependencies",
+            "type": "process",
+            "command": "python3",
+            "windows": {
+                "command": "python"
+            },
+            "args": [
+                "tools/fetch_dawn_dependencies.py"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "problemMatcher": []
+        }
     ],
     "inputs": [
-        {
-            "id": "buildSystem",
-            "type": "pickString",
-            "options": [
-                "cmake",
-                "gn",
-            ],
-            "default": "gn",
-            "description": "The build system",
-        },
         {
             "id": "buildType",
             "type": "pickString",
             "options": [
                 "Debug",
-                "Release",
+                "Release"
             ],
             "default": "Debug",
-            "description": "The type of build",
+            "description": "The type of build"
         },
         {
             "id": "buildArch",
             "type": "pickString",
             "options": [
                 "native",
-                "x86",
+                "x86"
             ],
             "default": "native",
-            "description": "The build architecture",
-        },
+            "description": "The build architecture"
+        }
     ]
 }
