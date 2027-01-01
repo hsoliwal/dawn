@@ -29,11 +29,14 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
+	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -729,27 +732,53 @@ func getOrRunCoverage(t *taskConfig, d *IterationData) error {
 		return fmt.Errorf("failed to scan for .profraw files inside %s: %w", iterDir, err)
 	}
 
-	if len(profrawFiles) == 0 {
-		return fmt.Errorf("no .profraw file found inside iteration directory '%s' (make sure the experiment ran with coverage enabled)", iterDir)
-	}
+	var profdataPath string
+	if len(profrawFiles) > 0 {
+		for _, p := range profrawFiles {
+			info, err := t.osWrapper.Stat(p)
+			if err != nil {
+				return fmt.Errorf("failed to stat .profraw file '%s': %w", p, err)
+			}
+			if info.Size() == 0 {
+				return fmt.Errorf("malformed (empty) .profraw file '%s' inside iteration directory '%s'", p, iterDir)
+			}
+		}
 
-	for _, p := range profrawFiles {
-		info, err := t.osWrapper.Stat(p)
+		profdataPath, err = filepath.Abs(filepath.Join(iterDir, "coverage.profdata"))
 		if err != nil {
-			return fmt.Errorf("failed to stat .profraw file '%s': %w", p, err)
+			return err
+		}
+		if err := mergeProfrawFiles(t, binDir, profrawFiles, profdataPath); err != nil {
+			return err
+		}
+	} else {
+		// Historical experiments can contain already-merged, gzip-compressed profiles.
+		// Keep raw profiles authoritative when present; never discard either input form.
+		compressedPath := filepath.Join(iterDir, "coverage.profdata.gz")
+		info, err := t.osWrapper.Stat(compressedPath)
+		if os.IsNotExist(err) {
+			return fmt.Errorf("no .profraw file or coverage.profdata.gz found inside iteration directory '%s' (make sure the experiment ran with coverage enabled)", iterDir)
+		}
+		if err != nil {
+			return fmt.Errorf("failed to stat compressed profile '%s': %w", compressedPath, err)
+		}
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("compressed profile is not a regular file: '%s'", compressedPath)
 		}
 		if info.Size() == 0 {
-			return fmt.Errorf("malformed (empty) .profraw file '%s' inside iteration directory '%s'", p, iterDir)
+			return fmt.Errorf("compressed profile is empty: '%s'", compressedPath)
 		}
-	}
 
-	profdataPath, err := filepath.Abs(filepath.Join(iterDir, "coverage.profdata"))
-	if err != nil {
-		return err
-	}
+		tmpDir, err := t.osWrapper.MkdirTemp(coverageDir, "fuzz_cov_")
+		if err != nil {
+			return fmt.Errorf("failed to create temporary coverage directory: %w", err)
+		}
+		defer t.osWrapper.RemoveAll(tmpDir)
 
-	if err := mergeProfrawFiles(t, binDir, profrawFiles, profdataPath); err != nil {
-		return err
+		profdataPath = filepath.Join(tmpDir, "coverage.profdata")
+		if err := decompressHistoricalProfile(t, profdataPath, compressedPath); err != nil {
+			return err
+		}
 	}
 
 	fmt.Printf("Generating coverage for %s/%s/%s (%s) iter %d...\n", d.Machine, d.Fuzzer, d.Corpus, limitStr, d.Iteration)
@@ -773,6 +802,34 @@ func getOrRunCoverage(t *taskConfig, d *IterationData) error {
 	coverageBytes, _ := json.MarshalIndent(d.Coverage, "", "  ")
 	_ = t.osWrapper.WriteFile(coverageJsonPath, coverageBytes, 0644)
 
+	return nil
+}
+
+// decompressHistoricalProfile reads an indexed profile from a historical experiment.
+func decompressHistoricalProfile(t *taskConfig, dstPath, srcPath string) error {
+	src, err := t.osWrapper.Open(srcPath)
+	if err != nil {
+		return fmt.Errorf("failed to open compressed profile '%s': %w", srcPath, err)
+	}
+	defer src.Close()
+
+	reader, err := gzip.NewReader(src)
+	if err != nil {
+		return fmt.Errorf("failed to read compressed profile '%s': %w", srcPath, err)
+	}
+	defer reader.Close()
+
+	dst, err := t.osWrapper.Create(dstPath)
+	if err != nil {
+		return fmt.Errorf("failed to create decompressed profile '%s': %w", dstPath, err)
+	}
+	size, copyErr := io.Copy(dst, reader)
+	if err := errors.Join(copyErr, dst.Close()); err != nil {
+		return fmt.Errorf("failed to decompress compressed profile '%s': %w", srcPath, err)
+	}
+	if size == 0 {
+		return fmt.Errorf("compressed profile is empty: '%s'", srcPath)
+	}
 	return nil
 }
 
