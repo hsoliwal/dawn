@@ -75,7 +75,9 @@ const uint8_t* {{prefix}}ProcGetVersion() {
 }
 
 {% for function in by_category["function"] %}
+    #if DAWN_COMPILER_IS(CLANG)
     DAWN_NO_SANITIZE("cfi-icall")
+    #endif
     {{as_annotated_cType(function.returns)}} {{as_cMethod(None, function.name)}}(
         {%- for arg in function.arguments -%}
             {% if not loop.first %}, {% endif %}{{as_annotated_cType(arg)}}
@@ -92,7 +94,9 @@ const uint8_t* {{prefix}}ProcGetVersion() {
 
 {% for (type, methods) in c_methods_sorted_by_parent %}
     {% for method in methods %}
+        #if DAWN_COMPILER_IS(CLANG)
         DAWN_NO_SANITIZE("cfi-icall")
+        #endif
         {{as_annotated_cType(method.returns)}} {{as_cMethod(type.name, method.name)}}(
             {{-as_cType(type.name)}} {{as_varName(type.name)}}
             {%- for arg in method.arguments -%}
