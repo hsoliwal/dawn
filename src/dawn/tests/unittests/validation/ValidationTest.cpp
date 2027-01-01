@@ -224,8 +224,8 @@ void ValidationTest::SetUp() {
 }
 
 ValidationTest::~ValidationTest() {
-    // We need to destroy Dawn objects before the native test helper which sets procs to null otherwise the
-    // dawn*Release will call a nullptr
+    // We need to destroy Dawn objects before the native test helper which sets procs to null
+    // otherwise the dawn*Release will call a nullptr
     device = nullptr;
     adapter = nullptr;
     instance = nullptr;

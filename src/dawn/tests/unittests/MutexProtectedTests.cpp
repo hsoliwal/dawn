@@ -87,10 +87,11 @@ class MutexProtectedTestTypeNames {
   public:
     template <typename T>
     static std::string GetName(int) {
-        if (std::is_same<T, CounterT>()) {
+        if constexpr (std::is_same_v<T, CounterT>) {
             return "CounterT";
-        }
-        if (std::is_same<T, Ref<CounterT>>()) {
+        } else {
+            static_assert(std::is_same_v<T, Ref<CounterT>>,
+                          "Unsupported mutex-protected test type");
             return "Ref<CounterT>";
         }
     }

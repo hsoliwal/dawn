@@ -37,9 +37,7 @@ using ::testing::Not;
 using ::testing::StrEq;
 
 class ToggleValidationTest : public ValidationTest {
-    void SetUp() override {
-        ValidationTest::SetUp();
-    }
+    void SetUp() override { ValidationTest::SetUp(); }
 };
 
 // Tests querying the detail of a toggle from native::InstanceBase works correctly.

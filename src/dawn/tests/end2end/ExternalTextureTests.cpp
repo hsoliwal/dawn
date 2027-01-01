@@ -26,6 +26,7 @@
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 #include <algorithm>
+#include <array>
 #include <string>
 #include <vector>
 
@@ -2151,7 +2152,7 @@ TEST_P(ExternalTextureTests, ColorSpaceConversion_HLG_Rec2020Linear) {
         std::array<float, 3> rec2020;
     };
     // Test vector were generated using Skia to convert between two SkColorSpaces.
-    auto testVectors = std::array<TestVector, 8>({
+    const std::array<TestVector, 8> testVectors{{
         {{1.00, 1.00, 1.00, 1.0}, {4.926219, 4.926220, 4.926220}},
         {{0.75, 0.75, 0.75, 1.0}, {1.000729, 1.000729, 1.000729}},
         {{0.00, 0.00, 0.75, 1.0}, {0.000000, 0.000000, 0.568750}},
@@ -2160,7 +2161,7 @@ TEST_P(ExternalTextureTests, ColorSpaceConversion_HLG_Rec2020Linear) {
         {{0.25, 0.50, 0.75, 1.0}, {0.061563, 0.246247, 0.782958}},
         {{0.50, 0.75, 0.25, 1.0}, {0.298348, 0.948618, 0.074588}},
         {{0.75, 0.25, 0.50, 1.0}, {0.803970, 0.063215, 0.252855}},
-    });
+    }};
 
     for (const auto& testVector : testVectors) {
         CheckColorSpaceConversion(
@@ -2179,7 +2180,7 @@ TEST_P(ExternalTextureTests, ColorSpaceConversion_HLG_SRGB) {
         std::array<float, 3> srgb;
     };
     // Test vector were generated using Skia to convert between two SkColorSpaces.
-    auto testVectors = std::array<TestVector, 8>({
+    const std::array<TestVector, 8> testVectors{{
         {{1.00, 1.00, 1.00, 1.0}, {1.994927, 1.995262, 1.995293}},
         {{0.75, 0.75, 0.75, 1.0}, {1.000107, 1.000290, 1.000305}},
         {{0.00, 0.00, 0.75, 1.0}, {-0.224957, -0.058485, 0.818867}},
@@ -2188,7 +2189,7 @@ TEST_P(ExternalTextureTests, ColorSpaceConversion_HLG_SRGB) {
         {{0.25, 0.50, 0.75, 1.0}, {-0.348418, 0.551422, 0.930966}},
         {{0.50, 0.75, 0.25, 1.0}, {-0.288479, 1.016007, -0.139914}},
         {{0.75, 0.25, 0.50, 1.0}, {1.113976, -0.191790, 0.548725}},
-    });
+    }};
 
     for (const auto& testVector : testVectors) {
         CheckColorSpaceConversion(

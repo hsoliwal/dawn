@@ -33,6 +33,7 @@
 #include "src/dawn/utils/ComboRenderPipelineDescriptor.h"
 #include "src/dawn/utils/TestUtils.h"
 #include "src/dawn/utils/WGPUHelpers.h"
+#include "src/utils/assert.h"
 #include "src/utils/span.h"
 #include "webgpu/webgpu_cpp.h"
 
@@ -54,9 +55,7 @@ using ::testing::HasSubstr;
 
 class TextureZeroInitTest : public DawnTest {
   protected:
-    void SetUp() override {
-        DawnTest::SetUp();
-    }
+    void SetUp() override { DawnTest::SetUp(); }
     wgpu::TextureDescriptor CreateTextureDescriptor(
         uint32_t mipLevelCount,
         uint32_t depthOrArrayLayers,
@@ -171,6 +170,7 @@ class TextureZeroInitTest : public DawnTest {
                 DAWN_UNREACHABLE();
                 break;
         }
+        DAWN_UNREACHABLE();
     }
 
     wgpu::Texture CreateAndFillStencilTexture(wgpu::TextureFormat format) {

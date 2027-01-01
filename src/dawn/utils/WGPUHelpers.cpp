@@ -33,10 +33,9 @@
 
 #include "absl/container/flat_hash_map.h"
 #include "src/dawn/common/Constants.h"
+#include "src/dawn/common/ExternalTextureParams.h"
 #include "src/utils/numeric.h"
 #include "src/utils/platform.h"
-
-#include "src/dawn/common/ExternalTextureParams.h"
 //
 namespace dawn::utils {
 
@@ -580,5 +579,5 @@ wgpu::SharedFence ImportFenceTo(const wgpu::Device& importingDevice,
             DAWN_UNREACHABLE();
     }
 }
-        //
+//
 }  // namespace dawn::utils

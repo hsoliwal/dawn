@@ -578,9 +578,8 @@ TEST_P(BufferMappingTests, OffsetNotUpdatedOnError) {
     // and mMapOffset is not updated because the buffer is already being mapped and it doesn't
     // allow multiple MapAsync requests.
     wgpu::FutureWaitInfo f2;
-    ASSERT_DEVICE_ERROR(
-        f2 = {buffer.MapAsync(wgpu::MapMode::Read, 0, 4, GetParam().mFutureCallbackMode,
-                              mMockCb.Callback())});
+    ASSERT_DEVICE_ERROR(f2 = {buffer.MapAsync(wgpu::MapMode::Read, 0, 4,
+                                              GetParam().mFutureCallbackMode, mMockCb.Callback())});
     switch (GetParam().mFutureCallbackMode) {
         case wgpu::CallbackMode::WaitAnyOnly: {
             ASSERT_EQ(GetInstance().WaitAny(1, &f1, UINT64_MAX), wgpu::WaitStatus::Success);
@@ -762,9 +761,8 @@ TEST_P(BufferMappingTests, WaitForOnSubmittedWorkDoneThenMap) {
 DAWN_INSTANTIATE_TEST_P(BufferMappingTests,
                         {D3D11Backend(), D3D11Backend({"d3d11_disable_cpu_buffers"}),
                          D3D11Backend({"auto_map_backend_buffer", "d3d11_disable_cpu_buffers"}),
-                         D3D12Backend(), MetalBackend(),
-                         OpenGLBackend(), OpenGLESBackend(), OpenGLESBackend({"gl_defer"}),
-                         VulkanBackend(), WebGPUBackend()},
+                         D3D12Backend(), MetalBackend(), OpenGLBackend(), OpenGLESBackend(),
+                         OpenGLESBackend({"gl_defer"}), VulkanBackend(), WebGPUBackend()},
                         std::initializer_list<wgpu::CallbackMode>{
                             wgpu::CallbackMode::WaitAnyOnly, wgpu::CallbackMode::AllowProcessEvents,
                             wgpu::CallbackMode::AllowSpontaneous});
@@ -1432,7 +1430,6 @@ TEST_P(BufferTests, CreateErrorBuffer) {
     desc.mappedAtCreation = true;
     buffer = device.CreateErrorBuffer(&desc);
     ASSERT_EQ(buffer, nullptr);
-
 }
 
 // Test that mapping an OOM buffer fails gracefully

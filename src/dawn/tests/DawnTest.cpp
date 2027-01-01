@@ -606,7 +606,6 @@ void DawnTestEnvironment::ParseArgs(int argc, char** argv) {
 
         WarningLog() << " Unused argument: " << argv[i];
     }
-
 }
 
 std::unique_ptr<native::Instance> DawnTestEnvironment::CreateInstance(
@@ -2204,11 +2203,10 @@ void DawnTestBase::MapAsyncAndWait(const wgpu::Buffer& buffer,
     MockCppCallback<void (*)(wgpu::MapAsyncStatus, wgpu::StringView)> mockCb;
     EXPECT_CALL(mockCb, Call(wgpu::MapAsyncStatus::Success, _)).Times(1);
 
-    ASSERT_EQ(
-        instance.WaitAny(buffer.MapAsync(mapMode, offset, size, wgpu::CallbackMode::WaitAnyOnly,
-                                         mockCb.Callback()),
-                         UINT64_MAX),
-        wgpu::WaitStatus::Success);
+    ASSERT_EQ(instance.WaitAny(buffer.MapAsync(mapMode, offset, size,
+                                               wgpu::CallbackMode::WaitAnyOnly, mockCb.Callback()),
+                               UINT64_MAX),
+              wgpu::WaitStatus::Success);
 }
 
 void DawnTestBase::WaitABit(wgpu::Instance targetInstance) {
@@ -2443,7 +2441,6 @@ void DawnTestBase::StartTestTimer(float expected_max_time) {
 }
 
 void DawnTestBase::ResolveDeferredExpectationsNow() {
-
     Mutex::AutoLock lg(&mMutex);
     MapSlotsSynchronously(mReadbackSlots);
     CheckReplayedReadbackBuffers(mReadbackSlots);
