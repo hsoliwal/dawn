@@ -40,6 +40,7 @@
 #include "src/dawn/utils/NativeTestHelper.h"
 #include "src/dawn/utils/SystemUtils.h"
 #include "src/dawn/utils/WGPUHelpers.h"
+#include "src/utils/assert.h"
 
 namespace dawn {
 namespace {
@@ -125,6 +126,7 @@ std::ostream& operator<<(std::ostream& o, WaitTypeAndCallbackMode waitMode) {
         case WaitTypeAndCallbackMode::Spin_AllowSpontaneous:
             return o << "Spin_AllowSpontaneous";
     }
+    DAWN_UNREACHABLE();
 }
 
 DAWN_TEST_PARAM_STRUCT(EventCompletionTestParams, WaitTypeAndCallbackMode);
@@ -188,6 +190,7 @@ class EventCompletionTests : public DawnTestWithParams<EventCompletionTestParams
             case WaitTypeAndCallbackMode::Spin_AllowSpontaneous:
                 return wgpu::CallbackMode::AllowSpontaneous;
         }
+        DAWN_UNREACHABLE();
     }
     WaitType GetWaitType() {
         switch (GetParam().mWaitTypeAndCallbackMode) {
@@ -203,6 +206,7 @@ class EventCompletionTests : public DawnTestWithParams<EventCompletionTestParams
             case WaitTypeAndCallbackMode::Spin_AllowSpontaneous:
                 return WaitType::Spin;
         }
+        DAWN_UNREACHABLE();
     }
 
     bool IsSpontaneous() { return GetCallbackMode() == wgpu::CallbackMode::AllowSpontaneous; }
