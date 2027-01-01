@@ -93,7 +93,7 @@ void Register(const IRFuzzer& fuzzer) {
             } else {
                 ir = tint::wgsl::reader::ProgramToLoweredIR(program, ir_options);
             }
-#elif
+#else
             ir = tint::wgsl::reader::ProgramToLoweredIR(program, ir_options);
 #endif  // TINT_BUILD_IR_BINARY
 
