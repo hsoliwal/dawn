@@ -370,7 +370,7 @@ func loadExperimentSettings(t *taskConfig, experimentRoot string) (ExperimentSet
 
 // buildExperimentBinariesIfNeeded ensures that all required fuzzer binaries
 // exist in the experiment's bin directory. If any are missing, it builds them.
-// Before building, it confirms that the GN args are correct for building the
+// Before building, it checks the native CMake configuration for the requested
 // fuzzer, and also warns the user if they have sanitizers enabled, since
 // that can significantly skew results.
 // Returns the binary directory as a string and nil if all binaries are present

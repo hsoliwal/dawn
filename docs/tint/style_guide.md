@@ -5,23 +5,23 @@
 
 * Overall try to use the same style and convention as code around your change.
 
-* Code must be formatted. Use `clang-format` with the provided [.clang-format](../.clang-format)
+* Code must be formatted. Use `clang-format` with the provided [.clang-format](../../.clang-format)
   file.  The `tools/format` script runs the formatter.
 
 * Code should not have linting errors.
-    The `tools/lint` script runs the linter. So does `git cl upload`.
+    Run the native `tools/lint` script with its required `cpplint.py` available.
 
 * Do not use C++ exceptions
 
 * Do not use C++ RTTI.
    Instead, use `tint::Castable::As<T>()` from
-   [src/castable.h](../src/castable.h)
+   [castable.h](../../src/tint/utils/rtti/castable.h)
 
-* Generally, avoid `assert`.  Instead, issue a [diagnostic](../src/diagnostic.h)
+* Generally, avoid `assert`.  Instead, issue a [diagnostic](../../src/tint/utils/diagnostic/diagnostic.h)
   and fail gracefully, possibly by returning an error sentinel value.
   Code that should not be reachable should call `TINT_UNREACHABLE` macro
   and other internal error conditions should call the `TINT_ICE` macro.
-  See [src/debug.h](../src/debug.h)
+  See [ice.h](../../src/tint/utils/ice/ice.h)
 
 * Use `type` as part of a name only when the name refers to a type
   in WGSL or another shader language processed by Tint.  If the concept you are
@@ -49,9 +49,8 @@
 
 Tint requires C++20.
 
-Tint uses the Chromium build system and will stay synchronized with that system.
-Compiler configurations beyond that baseline is on a best-effort basis.
-We strive to support recent GCC and MSVC compilers.
+This fork uses the native CMake build described in [Building Dawn](../building.md).
+We strive to support recent Clang, GCC and MSVC compilers.
 
 ## Test code
 
@@ -82,25 +81,10 @@ Dawn repo, especially for something like a CLI dev tool, etc, the
 preference is to use Go, since there is a substantial existing body of
 support code already.
 
-If it is something that needs to directly interface with Chromium
-tooling, e.g. interacts with GN or other support libraries/tools will
-be accessing it, the preference would be to use Python.
-
-That being said for many Chromium infrastructure tasks, i.e. running
-in a build recipe, the integration there is via exec, even for Python
-scripts. For integration there is no significant difference between
-call into a Python script vs a Go one.
-
-The primary driver in this case to using Python instead of Go would be
-either something else written in Python that needs to import your code
-as a library (and not just treat it like a standalone binary) or your
-code needs to import Chromium specific Python code/libraries.
-
-Often tooling for Tint does double duty, being a CLI for devs and also
-how the bots do a similar task. Due to the above considerations,
-i.e. existing support for CLI in Go and needing to fork regardless of
-the language, the preference in these cases tends to be use Go if
-possible.
+Use Python when a native generator or other Python code needs to import the
+implementation as a library. For standalone developer CLI tools, Go can reuse
+the existing tools code. Both integrate with the native build through
+ordinary command execution where needed.
 
 Another way to view the decision is looking at the number of execs or
 similar calls that need to occur. If you are designing something and

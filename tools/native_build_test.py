@@ -404,6 +404,143 @@ class RemovedBrowserTestResidueTest(unittest.TestCase):
         self.assertIn('"d3d11_disable_map_on_default_buffers"', table)
 
 
+class NativeBoundaryDocumentationTest(unittest.TestCase):
+    """Contributor instructions must describe retained native source and tooling."""
+
+    def test_retired_browser_documentation_is_not_active_guidance(self):
+        retired = {
+            'docs/dawn/codegen.md': ('"wire transparent" annotation may still occur',),
+            'docs/dawn/buffer_mapping.md': ('dawn wire memory transfer',),
+            'docs/dawn/external_resources.md': ('dawn wire memory transfer',),
+            'docs/tint/fuzzing-experiments.md': ('Not available in this fork', 'args.gn',
+                                                'gclient sync', '.gclient'),
+            'docs/tint/fuzzers.md': ('autoninja', 'tint.gni', 'does not fetch them'),
+            'docs/tint/style_guide.md': ('git cl upload', 'interacts with GN',
+                                       'uses the Chromium build system'),
+            'docs/tint/benchmark.md': ('## Chromium performance waterfall', 'chrome.perf console'),
+            'docs/dangling-pointer-detector.md': ('Find a failing bot on the CQ',
+                                                'also enforced as part of Chrome'),
+            'src/dawn/partition_alloc/README.md': ('dawn_partition_alloc_dir',),
+            'tools/src/cmd/fuzz/experiment.go': ('the GN args are correct',),
+        }
+        for relative, tokens in retired.items():
+            text = (ROOT / relative).read_text(encoding='utf-8')
+            for token in tokens:
+                with self.subTest(path=relative, token=token):
+                    self.assertNotIn(token, text)
+
+    def test_retired_wire_merge_residue_is_absent(self):
+        for relative in ('src/dawn/utils/TerribleCommandBuffer.cpp',
+                         'src/dawn/utils/TerribleCommandBuffer.h'):
+            self.assertFalse((ROOT / relative).exists(), relative)
+        for relative in (
+                'src/dawn/utils/NativeTestHelper.cpp',
+                'src/dawn/tests/end2end/SubgroupMatrixTests.cpp',
+                'src/dawn/tests/unittests/validation/RenderPassDescriptorValidationTests.cpp'):
+            source = (ROOT / relative).read_text(encoding='utf-8')
+            self.assertNotIn('TerribleCommandBuffer', source, relative)
+            self.assertNotRegex(source, r'\bUsesWire\s*\(')
+
+    def test_native_guidance_preserves_tool_and_safety_contracts(self):
+        positive = {
+            'docs/dawn/buffer_mapping.md': ('BufferBase::APIMapAsync',
+                                           'APIGetConstMappedRange', 'APIUnmap',
+                                           '../../src/dawn/tests/end2end/BufferTests.cpp'),
+            'docs/tint/fuzzing-experiments.md': ('BUILD_SHARED_LIBS=OFF',
+                                               'TINT_BUILD_FUZZERS=ON',
+                                               'TINT_BUILD_WGSL_READER=ON', 'DAWN_EMIT_COVERAGE=ON',
+                                               'DAWN_BUILD_PROTOBUF=ON', 'TINT_BUILD_IR_BINARY=ON',
+                                               'TINT_BUILD_MESA=ON',
+                                               'TINT_BUILD_FUZZER_VULKAN_SUPPORT=ON', 'LLVM_BIN_DIR'),
+            'docs/tint/fuzzers.md': ('tint_cmd_fuzz_wgsl_fuzz_cmd_sanitize_fuzzer',
+                                   'tint_cmd_fuzz_ir_as_cmd', '--fetch-mesa'),
+            'docs/tint/benchmark.md': ('TINT_BUILD_BENCHMARKS=ON',
+                                      'tint_cmd_bench_bench_cmd', '--benchmark_list_tests'),
+            'docs/dangling-pointer-detector.md': ('not the real BackupRefPtr',
+                                                 'DAWN_ENABLE_PARTITION_ALLOC',
+                                                 'DAWN_ENABLE_ASAN=ON'),
+            'src/dawn/partition_alloc/README.md': ('does not', 'runtime dangling-pointer'),
+        }
+        for relative, tokens in positive.items():
+            text = (ROOT / relative).read_text(encoding='utf-8')
+            for token in tokens:
+                with self.subTest(path=relative, token=token):
+                    self.assertIn(token, text)
+        for relative in ('src/dawn/native/Buffer.cpp',
+                         'src/dawn/tests/unittests/validation/BufferValidationTests.cpp',
+                         'src/tint/cmd/bench/BUILD.cmake', 'src/tint/CMakeLists.txt',
+                         'src/dawn/partition_alloc/partition_alloc/pointers/raw_ptr.h',
+                         'tools/src/cmd/fuzz/build.go'):
+            self.assertTrue((ROOT / relative).is_file(), relative)
+
+
+class NativeGlfwBoundaryTest(unittest.TestCase):
+    """Headless tests cannot link the deliberately disabled native GLFW target."""
+
+    def blocks(self):
+        top = (ROOT / 'CMakeLists.txt').read_text(encoding='utf-8')
+        tests = (ROOT / 'src/dawn/tests/CMakeLists.txt').read_text(encoding='utf-8')
+        option = top.split('option(DAWN_USE_GLFW ', 1)[1].split('option(DAWN_USE_WINDOWS_UI ', 1)[0]
+        options = 'option(DAWN_USE_GLFW ' + option
+        macro = re.search(r'if \(DAWN_SUPPORTS_GLFW_FOR_WINDOWING\)\n'
+                          r'    target_compile_definitions\(dawn_internal_config INTERFACE '
+                          r'"DAWN_SUPPORTS_GLFW_FOR_WINDOWING"\)\nendif\(\)', top)
+        link = re.search(r'if \(DAWN_SUPPORTS_GLFW_FOR_WINDOWING\)\n'
+                         r'    target_link_libraries\(dawn_test_infra PRIVATE\n'
+                         r'        glfw\n        dawn::dawn_glfw\n    \)\nendif\(\)', tests)
+        self.assertIsNotNone(macro)
+        self.assertIsNotNone(link)
+        return options, macro.group(), link.group()
+
+    def test_glfw_option_gates_macro_and_test_link(self):
+        option, _, _ = self.blocks()
+        self.assertIn('if (NOT DAWN_USE_GLFW)', option)
+        self.assertIn('set(DAWN_SUPPORTS_GLFW_FOR_WINDOWING OFF)', option)
+
+    @unittest.skipUnless(CMAKE, 'CMake is required for native GLFW configuration fixture')
+    def test_native_glfw_configurations(self):
+        option, macro, link = self.blocks()
+        script = (
+            'cmake_minimum_required(VERSION 3.22)\n'
+            'set(DAWN_SUPPORTS_GLFW_FOR_WINDOWING ${PLATFORM_SUPPORT})\n'
+            + option +
+            'function(target_compile_definitions target visibility definition)\n'
+            '    if (definition STREQUAL "DAWN_SUPPORTS_GLFW_FOR_WINDOWING")\n'
+            '        set_property(GLOBAL PROPERTY macro_seen ON)\n'
+            '    endif()\nendfunction()\n'
+            'function(target_link_libraries target visibility)\n'
+            '    if ("dawn::dawn_glfw" IN_LIST ARGN)\n'
+            '        set_property(GLOBAL PROPERTY link_seen ON)\n'
+            '    endif()\nendfunction()\n'
+            + macro + '\n' + link + '\n'
+            'get_property(macro_seen GLOBAL PROPERTY macro_seen)\n'
+            'get_property(link_seen GLOBAL PROPERTY link_seen)\n'
+            'if (EXPECT_SUPPORT)\n'
+            '    if (NOT macro_seen OR NOT link_seen)\n'
+            '        message(FATAL_ERROR "Desktop GLFW macro or link dropped")\n'
+            '    endif()\n'
+            'else()\n'
+            '    if (macro_seen OR link_seen)\n'
+            '        message(FATAL_ERROR "Headless GLFW macro or link leaked")\n'
+            '    endif()\n'
+            'endif()\n')
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = Path(directory) / 'glfw.cmake'
+            fixture.write_text(script, encoding='utf-8')
+            for platform, setting, expected in (('ON', 'OFF', 'OFF'),
+                                                ('ON', 'ON', 'ON'),
+                                                ('ON', None, 'ON'),
+                                                ('OFF', 'OFF', 'OFF')):
+                with self.subTest(platform=platform, glfw=setting):
+                    args = [CMAKE, '-DPLATFORM_SUPPORT=' + platform,
+                            '-DEXPECT_SUPPORT=' + expected]
+                    if setting is not None:
+                        args.append('-DDAWN_USE_GLFW=' + setting)
+                    result = subprocess.run(args + ['-P', str(fixture)],
+                                            capture_output=True, text=True, check=False)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+
+
 class NativeAdapterLimitModeTest(unittest.TestCase):
     """Strict native adapter-limit mode with a compatible legacy test switch."""
 

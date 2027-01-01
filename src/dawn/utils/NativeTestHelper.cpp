@@ -46,8 +46,8 @@ wgpu::Instance NativeTestHelper::RegisterInstance(WGPUInstance backendInstance) 
     return wgpu::Instance(backendInstance);
 }
 
-std::pair<wgpu::Instance, std::unique_ptr<dawn::native::Instance>> NativeTestHelper::CreateInstances(
-    const wgpu::InstanceDescriptor* nativeDesc) {
+std::pair<wgpu::Instance, std::unique_ptr<dawn::native::Instance>>
+NativeTestHelper::CreateInstances(const wgpu::InstanceDescriptor* nativeDesc) {
     auto nativeInstance = std::make_unique<dawn::native::Instance>(
         reinterpret_cast<const WGPUInstanceDescriptor*>(nativeDesc));
     return {RegisterInstance(nativeInstance->Get()), std::move(nativeInstance)};
@@ -58,7 +58,7 @@ WGPUDevice NativeTestHelper::GetBackendDevice(const wgpu::Device& device) {
 }
 
 void NativeTestHelper::WaitUntilIdle(dawn::native::Instance* nativeInstance,
-                                    wgpu::Instance wgpuInstance) {
+                                     wgpu::Instance wgpuInstance) {
     while (dawn::native::InstanceProcessEvents(nativeInstance->Get())) {
         if (wgpuInstance != nullptr) {
             wgpuInstance.ProcessEvents();

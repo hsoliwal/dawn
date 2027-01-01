@@ -1,8 +1,6 @@
 # Tint Fuzzing Experiments
 
-> **Not available in this fork.** `tools/run fuzz experiment` validates GN
-> arguments and runs `gclient sync`; this fork keeps only the CMake build, so the
-> experiment mode described below needs a Chromium (GN) checkout of Dawn.
+The experiment helper uses this fork's native CMake build and pinned dependencies.
 
 The Tint fuzzing experiment/benchmarking framework is designed to
 automate the process of comparing changes to the Tint fuzzers. It
@@ -23,41 +21,36 @@ experiment configuration JSON format,
 
 ## Prerequisites
 
-Running fuzzing experiments requires a local Dawn repository and a GN
-build directory configured for fuzzing and coverage.
+Running fuzzing experiments requires a local Dawn checkout and a
+single-configuration, static CMake build (for example Ninja or Unix Makefiles)
+with a Clang toolchain. When required experiment binaries are missing, the
+helper checks `CMakeCache.txt` for the following settings:
 
-To support correct instrumentation, your GN build (`args.gn`) must
-include at least the following flags:
-
-```gn
-use_libfuzzer = true
-tint_build_wgsl_reader = true
-use_clang_coverage = true
-optimize_for_fuzzing = false  # Cannot be used with coverage enabled
+```sh
+cmake -S . -B out/fuzzers -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+  -DBUILD_SHARED_LIBS=OFF -DDAWN_FETCH_DEPENDENCIES=ON \
+  -DTINT_BUILD_FUZZERS=ON -DTINT_BUILD_WGSL_READER=ON -DDAWN_EMIT_COVERAGE=ON
 ```
 
-Additional flags must be enabled depending on the fuzzers selected:
-- **IR Fuzzers (`tint_ir_fuzzer`, `tint_ir_mesa_fuzzer` )**: Require
-  `tint_build_ir_binary = true` and `tint_has_protobuf = true`.
-- **Mesa Fuzzers (`tint_wgsl_mesa_fuzzer`, `tint_ir_mesa_fuzzer`)**:
-  Require `"checkout_mesa": True` in `.gclient`, as well as
-  `tint_build_mesa = true` and `tint_build_fuzzer_vulkan_support = true`
-  in `args.gn` (only supported on Linux x64 for Vulkan; see [Building
-  Mesa fuzzers](fuzzers.md#building-mesa-fuzzers) for full setup
-  instructions and limitations).
+Add these options when configuring the selected fuzzer targets:
+- **IR fuzzers:** `TINT_BUILD_IR_BINARY=ON` and `DAWN_BUILD_PROTOBUF=ON`.
+- **Mesa fuzzers:** `TINT_BUILD_MESA=ON` and
+  `TINT_BUILD_FUZZER_VULKAN_SUPPORT=ON`. See [Building Mesa
+  fuzzers](fuzzers.md#building-mesa-fuzzers) for platform limitations.
 
-The tool will produce an error if the flags are not correctly
-configured. The tool does not support using a pre-built version of the
-Tint fuzzers, nor the CMake builds.
+The native dependency helper fetches the selected pinned submodules and packages.
+For coverage tooling the experiment copies `llvm-profdata` and `llvm-cov` from
+the configured C++ compiler's directory; set `LLVM_BIN_DIR` if the matching
+LLVM tools are installed separately.
 
-**Note:** For the most applicable results it is recommended that all
-backends are turned on (`tint_build_hlsl_writer = true`,
-`tint_build_msl_writer = true`, `tint_build_spv_writer = true`)
+Existing executable files in an experiment's `bin/` directory are reused.
+Keep those binaries, their runtime dependencies and coverage tools consistent
+with the requested source revision; the helper does not verify their provenance.
 
-**Note:** Though the fuzzers can be built and run with sanitizers
-turned on (`is_asan = true`, etc), this is not recommended, because
-the sanitizers tend to dominate the runtime of the execution, so
-produce substantially lower quality data
+For comparable results, keep shader writer options and sanitizer settings
+consistent between experiments. Sanitizers (for example `DAWN_ENABLE_ASAN=ON`)
+affect execution rates; the helper warns when such settings are detected.
 
 ---
 
@@ -147,19 +140,17 @@ experiment, follow the [Mesa fuzzer build
 instructions](fuzzers.md#building-mesa-fuzzers) first. Keep the
 following in mind when designing and running Mesa experiments:
 
-- **Platform & `.gclient` setup:** Mesa fuzzers are only supported on
-  Linux x64 and only test Mesa's software Vulkan driver (Lavapipe).
-  Ensure `"checkout_mesa": True` is already configured in `.gclient`
-  before starting `tools/run fuzz experiment`, because the tool checks
-  out `hash` and runs `gclient sync` automatically during binary
-  preparation.
+- **Native platform setup:** Mesa fuzzers are only supported on
+  Linux x64 and test Mesa's software Vulkan driver (Lavapipe).
+  Configure the Mesa options above; binary preparation checks out
+  the requested source revision and synchronizes native dependencies.
 - **Pass filtering & corpora:** `tint_wgsl_mesa_fuzzer` uses
   `wgsl_normalization_corpus` and `wgsl_corpora`, while
   `tint_ir_mesa_fuzzer` uses `ir_normalization_corpus` and
   `ir_corpora`. Unlike the general Tint fuzzers, both Mesa targets
   force `--filter=tint::spirv::writer::IRFuzzer` and validate generated
   SPIR-V modules through Mesa's Vulkan ICD (`libvulkan_lvp.so` via
-  `lvp_icd.json`), so `tint_build_spv_writer = true` must be enabled.
+  `lvp_icd.json`), so `TINT_BUILD_SPV_WRITER=ON` must be enabled.
 - **Execution rate & durations:** Compiling SPIR-V through Mesa's
   Vulkan/LLVM pipeline makes per-input execution significantly slower
   than Tint-only fuzzing. `runs`-based `durations` (such as
@@ -167,16 +158,16 @@ following in mind when designing and running Mesa experiments:
   than on `tint_wgsl_fuzzer` or `tint_ir_fuzzer`; consider smaller
   `runs` targets or `seconds`-based `durations`.
 - **Mixing Mesa and non-Mesa fuzzers:** All fuzzers in an experiment
-  are built from the same `args.gn` and staged together in
-  `<experiment>/bin/`. When `tint_build_fuzzer_vulkan_support = true`
+  are built from the same native CMake configuration and staged together in
+  `<experiment>/bin/`. When `TINT_BUILD_FUZZER_VULKAN_SUPPORT=ON`
   is enabled and a Mesa fuzzer copies `lvp_icd.json` into `bin/`, the
   experiment runner automatically passes `--vk_icd` to every fuzzer in
   that experiment. As a result, `tint_wgsl_fuzzer` and `tint_ir_fuzzer`
   in the same `experiment.json` will also invoke Mesa Vulkan validation
   during their SPIR-V writer pass. To benchmark `tint_wgsl_fuzzer` or
   `tint_ir_fuzzer` without Mesa overhead, run them in a separate
-  experiment configured with `tint_build_mesa = false` and
-  `tint_build_fuzzer_vulkan_support = false`.
+  experiment configured with `TINT_BUILD_MESA=OFF` and
+  `TINT_BUILD_FUZZER_VULKAN_SUPPORT=OFF`.
 
 ---
 
@@ -189,8 +180,7 @@ the `experiment` subcommand:
 tools/run fuzz experiment -build out/fuzzers my_experiment/
 ```
 
-where `out/fuzzers` is a GN configured build with the correct values
-set in `args.gn`
+where `out/fuzzers` is the native CMake build configured as above.
 
 **Note:** `experiment` does support the `-j` flag for running
 concurrent operations, but defaults it to **1**. This is because
@@ -204,12 +194,13 @@ starting point)
 
 The framework guides execution through the following phases:
 
-1. **Validation & Sync**: The tool checks the active GN arguments in
-   your build directory to ensure they match the requirements. It then
-   checks out the requested commit hash (`hash` field) and runs
-   `gclient sync` automatically. (The state of repo should be returned
-   to the original state)
-2. **Binary Preparation**: It builds the selected fuzzer binaries and
+1. **Validation & Sync**: If fuzzer binaries are missing from the
+   experiment, the tool validates the native CMake cache. After
+   confirmation it checks out the requested commit (`hash` field),
+   reconfigures with native dependency fetching enabled, and attempts
+   to restore the original Git ref after binary preparation. Use a
+   clean, dedicated checkout for this operation.
+2. **Binary Preparation**: It builds missing fuzzer binaries with CMake and
    copies them, alongside their dynamic library dependencies and
    required LLVM tools (`llvm-profdata`, `llvm-cov`), into
    `my_experiment/bin/`.

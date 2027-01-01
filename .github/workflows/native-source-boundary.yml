@@ -24,6 +24,7 @@ jobs:
             src/emdawnwebgpu third_party/emdawnwebgpu
             src/dawn/node src/dawn/wire include/dawn/wire
             src/dawn/utils/WireHelper.cpp src/dawn/utils/WireHelper.h
+            src/dawn/utils/TerribleCommandBuffer.cpp src/dawn/utils/TerribleCommandBuffer.h
             src/utils/chromium_test_compat
             webgpu-cts third_party/webgpu-cts scripts/dawn_node_cts
             build_overrides infra
@@ -81,7 +82,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if git grep -n -i -E 'wirehelper|flushwire|kwirebufferalignment' -- src/dawn; then
+          if git grep -n -i -E 'wirehelper|flushwire|kwirebufferalignment|terriblecommandbuffer|useswire[[:space:]]*\(' -- src/dawn; then
             echo 'Retired Wire test symbol returned' >&2
             exit 1
           fi
@@ -90,6 +91,9 @@ jobs:
             exit 1
           fi
           python3 tools/native_build_test.py RemovedBrowserTestResidueTest
+      - name: Verify native contributor documentation
+        shell: bash
+        run: python3 tools/native_build_test.py NativeBoundaryDocumentationTest NativeGlfwBoundaryTest
       - name: Verify native strict adapter mode and legacy compatibility
         shell: bash
         run: |

@@ -5,14 +5,10 @@ Tint currently has two primary fuzzer target executables:
 as input and [`tint_ir_fuzzer`](#tint_ir_fuzzer) which takes a
 protobuf binary file as input.
 
-Both fuzzers are implemented using
-[libFuzzer](https://llvm.org/docs/LibFuzzer.html), and are
-continuously run by Chromium's ClusterFuzz infrastructure.
-
-[Fuzzer targets are automatically found via `gn
-refs`](https://chromium.googlesource.com/chromium/src/+/HEAD/testing/libfuzzer/libFuzzer_integration.md). See
-[`tint.gni`](../../src/tint/tint.gni) for the core fuzzer target
-rules.
+Both fuzzers use [libFuzzer](https://llvm.org/docs/LibFuzzer.html).
+This fork configures their native build using [Tint's CMake
+rules](../../src/tint/CMakeLists.txt) and the generated WGSL and IR
+fuzzer target definitions.
 
 Tint's fuzzers are implemented as functions registered with the
 macros:
@@ -55,10 +51,10 @@ fuzzing pass and passing it to Mesa's software Vulkan driver
 - **No MSan:** Building Mesa with MemorySanitizer (`DAWN_ENABLE_MSAN=1`) is not supported, as the
   prebuilt dependencies are not instrumented for MSan.
 
-1. Fetch the Mesa sources with `git submodule update --init --depth 1
-   third_party/mesa/src`. The prebuilt `third_party/llvm-dev` and
-   `third_party/zstd` packages came from Chromium's gclient (CIPD) hooks;
-   this CMake-only fork does not fetch them, so supply them yourself.
+1. Configure with `DAWN_FETCH_DEPENDENCIES=ON` and the Mesa options
+   below. The native dependency helper fetches Mesa plus the pinned
+   `third_party/llvm-dev` and `third_party/zstd` packages, or can be
+   invoked directly as `python3 tools/fetch_dawn_dependencies.py --fetch-mesa`.
 
 2. Enable the Mesa and Vulkan fuzzer build flags in addition to the
    base fuzzer flags above (plus the IR binary flag if building
@@ -93,9 +89,6 @@ There's also a helper tool to run the fuzzers locally:
   default, pass the fuzzers without crashing and then exit, run:
 
   `tools/run fuzz check`
-
-  Note: This is run by Dawn's CQ to check that fuzzers aren't
-  accidentally broken.
 
 - To run the local fuzzers using a generated corpus of .wgsl files:
 
@@ -164,15 +157,15 @@ flag or may be directly passed into a manual invocation of
 An example of generating and then using a custom WGSL corpus:
 
 ```bash
-autoninja -C out/Fuzzer fuzzer_corpus_tools  # Guarantees the fuzzers and another tooling is present
-tools/run fuzz generate -inputs my_super_cool_tests/ -out out/Fuzzer/wgsl_corpus
+cmake --build out/Fuzzer --target tint_cmd_fuzz_wgsl_fuzz_cmd_sanitize_fuzzer
+tools/run fuzz generate -build out/Fuzzer -inputs my_super_cool_tests/ -out out/Fuzzer/wgsl_corpus
 
 # And then either
 out/Fuzzer/tint_wgsl_fuzzer -dict=src/tint/cmd/fuzz/wgsl/dictionary.txt out/Fuzzer/wgsl_corpus
 
 # or
 
-tools/run fuzz run -inputs out/Fuzzer/wgsl_corpus
+tools/run fuzz run -build out/Fuzzer -inputs out/Fuzzer/wgsl_corpus
 ```
 
 #### tint_ir_fuzzer
@@ -199,21 +192,21 @@ tools/run fuzz generate -ir -out out/Fuzzer/wgsl_corpus
 Generating a corpus based on custom WGSL files:
 
 ```bash
-tools/run fuzz generate -ir -input my_super_cool_tests/ -out out/Fuzzer/wgsl_corpus
+tools/run fuzz generate -ir -inputs my_super_cool_tests/ -out out/Fuzzer/wgsl_corpus
 ```
 
 An example of generating and using a custom IR corpus:
 
 ```bash
-autoninja -C out/Fuzzer fuzzer_corpus_tools  # Guarantees the fuzzers and another tooling is present
-tools/run fuzz generate -ir -inputs my_super_cool_tests/ -out out/Fuzzer/ir_corpus
+cmake --build out/Fuzzer --target tint_cmd_fuzz_ir_fuzz_cmd_sanitize_fuzzer tint_cmd_fuzz_ir_as_cmd
+tools/run fuzz generate -build out/Fuzzer -ir -inputs my_super_cool_tests/ -out out/Fuzzer/ir_corpus
 
 # And then either
 out/Fuzzer/tint_ir_fuzzer out/Fuzzer/ir_corpus
 
 # or
 
-tools/run fuzz run -ir -inputs out/Fuzzer/ir_corpus
+tools/run fuzz run -build out/Fuzzer -ir -inputs out/Fuzzer/ir_corpus
 ```
 
 #### Minimizing the corpus
@@ -528,7 +521,7 @@ Result<SuccessType> IRFuzzer(core::ir::Module& module,
 Build and run the fuzzer, filtering in this function:
 
 ```bash
-autoninja -C out/libfuzz tint_wgsl_fuzzer
+cmake --build out/libfuzz --target tint_cmd_fuzz_wgsl_fuzz_cmd_sanitize_fuzzer
 out/libfuzz/tint_wgsl_fuzzer -filter=tint::msl::writer::IRFuzzer
 ```
 
@@ -625,7 +618,7 @@ valgrind \
     --trace-children=yes \
     --dump-instr=yes \
     --collect-jumps=yes \
-    out/gn-callgrind/tint_wgsl_fuzzer triage/really_slow.wgsl
+    out/cmake-callgrind/tint_wgsl_fuzzer triage/really_slow.wgsl
 ```
 
 * `--trace-children=yes` is required for valgrind to follow flow
@@ -641,7 +634,7 @@ and go get a snack type of task.
 
 After the profiling is done, I manually process the output, since the
 paths to files in report will be relative to the binary location, i.e
-`out/gn-callgrind`, so will include a leading `../../`. The original
+`out/cmake-callgrind`, so will include a leading `../../`. The original
 output file will be something like `callgrind.out.<pid>` where <pid>
 is the process id for the specific invocation.
 

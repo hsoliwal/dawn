@@ -1,6 +1,8 @@
-# Dawn's external resources links
+# Dawn's resources
 
-## Design Docs
+## Native design and contributor guides
 
-- Buffer mapping dawn wire memory transfer interface design
-    - https://docs.google.com/document/d/1JOhCpmJ_JyNZJtX6MVbSgxjtG1TdKORdeOGYtSfVYjk/edit?usp=sharing&resourcekey=0-1bFi47mR1jkBLdRFxcTVig
+- [Native buffer mapping](buffer_mapping.md)
+- [Dawn code generators](codegen.md)
+- [Dawn overview](overview.md)
+- [Testing Dawn](testing.md)
