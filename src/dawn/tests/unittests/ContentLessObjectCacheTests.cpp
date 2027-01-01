@@ -168,8 +168,10 @@ TEST(ContentLessObjectCacheTest, InsertingAndFinding) {
     constexpr size_t kNumThreads = 8;
     ContentLessObjectCache<CacheableT> cache;
     std::vector<Ref<CacheableT>> objects(kNumObjects);
+    std::vector<std::vector<CacheableT*>> observed(kNumThreads,
+                                                   std::vector<CacheableT*>(kNumObjects));
 
-    auto f = [&] {
+    auto f = [&](size_t threadIndex) {
         for (size_t i = 0; i < kNumObjects; i++) {
             Ref<CacheableT> object = AcquireRef(new CacheableT(i));
             object->SetDeleteFn([&](CacheableT* x) { cache.Erase(x); });
@@ -182,17 +184,25 @@ TEST(ContentLessObjectCacheTest, InsertingAndFinding) {
             CacheableT blueprint(i);
             Ref<CacheableT> cached = cache.Find(&blueprint);
             EXPECT_NE(cached.Get(), nullptr);
-            EXPECT_EQ(cached.Get(), objects[i].Get());
+            observed[threadIndex][i] = cached.Get();
         }
     };
 
     std::vector<std::thread> threads;
     threads.reserve(kNumThreads);
     for (size_t t = 0; t < kNumThreads; t++) {
-        threads.emplace_back(f);
+        threads.emplace_back(f, t);
     }
     for (size_t t = 0; t < kNumThreads; t++) {
         threads[t].join();
+    }
+
+    // A successful insert makes the cache entry visible before its worker publishes objects[i].
+    // Compare each thread's observation only after every worker has finished publishing.
+    for (const auto& observations : observed) {
+        for (size_t i = 0; i < kNumObjects; i++) {
+            EXPECT_EQ(observations[i], objects[i].Get());
+        }
     }
 }
 
