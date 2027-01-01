@@ -33,7 +33,7 @@ jobs:
             third_party/closure_compiler
             third_party/catapult third_party/depot_tools third_party/perfetto
             third_party/placeholder_chromium
-            tools/clang tools/mb tools/gn
+            tools/clang tools/mb tools/gn tools/code_coverage
             tools/src/cov/server.go tools/src/cov/view-coverage.html
           )
           for path in "${removed_paths[@]}"; do
@@ -63,7 +63,7 @@ jobs:
             src/dawn/tests/unittests/validation/CopyTextureForBrowserTests.cpp; do
             test ! -e "$removed"
           done
-          if git grep -n -E 'CopyTextureForBrowser|CopyExternalTextureForBrowser|copy texture for browser|copy external texture for browser' -- src/dawn/dawn.json src/dawn/native src/dawn/tests; then
+          if git grep -n -E 'CopyTextureForBrowser|CopyExternalTextureForBrowser|copy texture for browser|copy external texture for browser' -- src/dawn include/dawn generator; then
             echo 'Browser-only texture copy API was reintroduced' >&2
             exit 1
           fi
@@ -91,9 +91,14 @@ jobs:
             exit 1
           fi
           python3 tools/native_build_test.py RemovedBrowserTestResidueTest
+      - name: Reject retired source linkage and coverage entry points
+        run: python3 tools/native_retired_entrypoints_test.py
       - name: Verify native contributor documentation
         shell: bash
-        run: python3 tools/native_build_test.py NativeBoundaryDocumentationTest NativeGlfwBoundaryTest
+        run: |
+          set -euo pipefail
+          python3 tools/native_build_test.py NativeBoundaryDocumentationTest NativeGlfwBoundaryTest
+          python3 tools/native_vscode_tasks_test.py
       - name: Verify native strict adapter mode and legacy compatibility
         shell: bash
         run: |

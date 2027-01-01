@@ -242,10 +242,10 @@ tools/run fuzz analyze my_experiment/
 
 ### Analysis Pipeline
 
-1. **Coverage Generation**: The analyzer locates the `.profraw` file
-   for each completed iteration, merges them using `llvm-profdata`,
-   and executes `coverage.py` to produce standard `.lcov` coverage
-   logs.
+1. **Coverage Generation**: The analyzer locates the `.profraw` files
+   for each completed iteration, merges them using the copied `llvm-profdata`,
+   and runs the copied `llvm-cov export --format=lcov` directly on the native
+   fuzzer and its runtime libraries to produce a standard `coverage.lcov` file.
 2. **Component Mapping**: It parses the `.lcov` profiles and
    aggregates line coverage metrics separately for **Tint**
    (`src/tint/` and `src/utils/`), **Mesa** (`third_party/mesa/`), and
