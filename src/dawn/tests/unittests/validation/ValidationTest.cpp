@@ -47,7 +47,7 @@
 #include "src/dawn/tests/PartitionAllocSupport.h"
 #include "src/dawn/tests/StringViewMatchers.h"
 #include "src/dawn/tests/ToggleParser.h"
-#include "src/dawn/utils/WireHelper.h"
+#include "src/dawn/utils/NativeTestHelper.h"
 #include "src/utils/assert.h"
 #include "src/utils/crash_handler.h"
 
@@ -181,7 +181,7 @@ ValidationTest::ValidationTest() {
              new WGPURequestDeviceCallbackInfo(callbackInfo), nullptr});
     };
 
-    mWireHelper = dawn::utils::CreateWireHelper(procs);
+    mNativeTestHelper = dawn::utils::CreateNativeTestHelper(procs);
 }
 
 void ValidationTest::SetUp() {
@@ -224,12 +224,12 @@ void ValidationTest::SetUp() {
 }
 
 ValidationTest::~ValidationTest() {
-    // We need to destroy Dawn objects before the wire helper which sets procs to null otherwise the
+    // We need to destroy Dawn objects before the native test helper which sets procs to null otherwise the
     // dawn*Release will call a nullptr
     device = nullptr;
     adapter = nullptr;
     instance = nullptr;
-    mWireHelper.reset();
+    mNativeTestHelper.reset();
 
     // Check that all devices were destructed.
     // Note that if the test is skipped before SetUp is called, mDawnInstance will not get set and
@@ -294,7 +294,7 @@ void ValidationTest::ExpectDeviceDestruction() {
 }
 
 void ValidationTest::WaitForAllOperations() {
-    mWireHelper->WaitUntilIdle(mDawnInstance.get(), instance);
+    mNativeTestHelper->WaitUntilIdle(mDawnInstance.get(), instance);
 }
 
 const dawn::native::ToggleInfo* ValidationTest::GetToggleInfo(const char* name) const {
@@ -339,8 +339,8 @@ std::vector<const char*> ValidationTest::GetWGSLBlocklistedFeatures() {
     return {};
 }
 
-dawn::utils::WireHelper* ValidationTest::GetWireHelper() const {
-    return mWireHelper.get();
+dawn::utils::NativeTestHelper* ValidationTest::GetNativeTestHelper() const {
+    return mNativeTestHelper.get();
 }
 
 uint64_t ValidationTest::GetInstanceDeprecationCountForTesting() {
@@ -370,7 +370,7 @@ dawn::native::Adapter& ValidationTest::GetBackendAdapter() {
 
 void ValidationTest::SetUp(const wgpu::InstanceDescriptor* nativeDesc) {
     // Initialize the instances.
-    std::tie(instance, mDawnInstance) = mWireHelper->CreateInstances(nativeDesc);
+    std::tie(instance, mDawnInstance) = mNativeTestHelper->CreateInstances(nativeDesc);
 
     // Initialize the adapter.
     wgpu::RequestAdapterOptions options = {};

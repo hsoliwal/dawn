@@ -75,17 +75,6 @@
 #include "src/utils/platform.h"
 
 namespace dawn::native::vulkan {
-namespace {
-
-template <typename F>
-struct NoopDrawFunction;
-
-template <typename R, typename... Args>
-struct NoopDrawFunction<R(VKAPI_PTR*)(Args...)> {
-    static R VKAPI_PTR Fun(Args...) {}
-};
-
-}  // namespace
 
 // static
 ResultOrError<Ref<Device>> Device::Create(AdapterBase* adapter,
@@ -136,14 +125,6 @@ MaybeError Device::Initialize(const UnpackedPtr<DeviceDescriptor>& descriptor) {
         DAWN_TRY(functions->LoadDeviceProcs(GetVkInstance(), mVkDevice, mDeviceInfo));
 
         mDeleter = AcquireRef(new FencedDeleter(this));
-    }
-
-    if (IsToggleEnabled(Toggle::VulkanSkipDraw)) {
-        // Chrome skips draw for some tests.
-        functions->CmdDraw = NoopDrawFunction<PFN_vkCmdDraw>::Fun;
-        functions->CmdDrawIndexed = NoopDrawFunction<PFN_vkCmdDrawIndexed>::Fun;
-        functions->CmdDrawIndirect = NoopDrawFunction<PFN_vkCmdDrawIndirect>::Fun;
-        functions->CmdDrawIndexedIndirect = NoopDrawFunction<PFN_vkCmdDrawIndexedIndirect>::Fun;
     }
 
     mFramebufferCache = std::make_unique<FramebufferCache>(this);

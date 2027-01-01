@@ -819,7 +819,6 @@ class BufferMappingCallbackTests : public BufferMappingTests {
     }
 
     void ExpectMapReadyImmediately(wgpu::Future future, const std::atomic<bool>& done) {
-        FlushWire();
         EXPECT_EQ(GetInstance().WaitAny(future, 0), wgpu::WaitStatus::Success);
         EXPECT_TRUE(done);
     }

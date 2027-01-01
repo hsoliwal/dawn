@@ -34,6 +34,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -340,6 +341,67 @@ class RemovedWireSchemaTest(unittest.TestCase):
                 source = (ROOT / relative).read_text(encoding='utf-8')
                 for token in ('WebViewInstance', 'webview_instance'):
                     self.assertFalse(token in source, f'{relative} still references {token}')
+
+
+class RemovedBrowserTestResidueTest(unittest.TestCase):
+    """The native test harness and real Vulkan dispatch must remain browser-free."""
+
+    def test_native_helper_preserves_direct_dispatch_without_wire(self):
+        owners = ('src/dawn/utils/NativeTestHelper.cpp',
+                  'src/dawn/utils/NativeTestHelper.h',
+                  'src/dawn/utils/CMakeLists.txt', 'src/dawn/tests/DawnTest.cpp',
+                  'src/dawn/tests/DawnTest.h', 'src/dawn/tests/end2end/EventTests.cpp',
+                  'src/dawn/tests/unittests/validation/ValidationTest.cpp',
+                  'src/dawn/tests/unittests/validation/ValidationTest.h',
+                  'src/dawn/tests/end2end/BufferTests.cpp', 'src/dawn/common/Constants.h')
+        for relative in ('src/dawn/utils/WireHelper.cpp', 'src/dawn/utils/WireHelper.h'):
+            self.assertFalse((ROOT / relative).exists(), relative)
+        for relative in owners:
+            source = (ROOT / relative).read_text(encoding='utf-8')
+            for token in ('wirehelper', 'flushwire', 'kwirebufferalignment'):
+                self.assertNotIn(token, source.lower(), relative)
+        helper = (ROOT / owners[0]).read_text(encoding='utf-8')
+        for token in ('dawnProcSetProcs(&procs)', 'dawnProcSetProcs(nullptr)',
+                      'RegisterInstance', 'InstanceProcessEvents', 'ProcessEvents()',
+                      'return device.Get()'):
+            self.assertIn(token, helper)
+        cmake = (ROOT / owners[2]).read_text(encoding='utf-8')
+        for name in ('"NativeTestHelper.h"', '"NativeTestHelper.cpp"'):
+            self.assertIn(name, cmake)
+        events = (ROOT / owners[5]).read_text(encoding='utf-8')
+        self.assertIn('#include "src/dawn/utils/NativeTestHelper.h"', events)
+        self.assertIn('GetNativeTestHelper()', events)
+        buffer_tests = (ROOT / owners[8]).read_text(encoding='utf-8')
+        self.assertIn('EXPECT_EQ(GetInstance().WaitAny(future, 0), wgpu::WaitStatus::Success);',
+                      buffer_tests)
+        self.assertIn('EXPECT_TRUE(done);', buffer_tests)
+
+        schema = json.loads((ROOT / 'src/dawn/dawn.json').read_text(encoding='utf-8'))
+        methods = {entry['name'] for entry in schema['device']['methods']}
+        self.assertTrue({'push error scope', 'pop error scope', 'create error buffer',
+                         'create error compute pipeline', 'create error external texture',
+                         'create error render pipeline', 'create error shader module',
+                         'create error texture'} <= methods)
+        for name in ('device lost callback info', 'uncaptured error callback info'):
+            self.assertIn(name, schema)
+
+    def test_real_vulkan_draw_dispatch_and_toggle_enum_table(self):
+        header = (ROOT / 'src/dawn/native/Toggles.h').read_text(encoding='utf-8')
+        table = (ROOT / 'src/dawn/native/Toggles.cpp').read_text(encoding='utf-8')
+        device = (ROOT / 'src/dawn/native/vulkan/DeviceVk.cpp').read_text(encoding='utf-8')
+        for source in (header, table, device):
+            for token in ('VulkanSkipDraw', 'vulkan_skip_draw', 'NoopDrawFunction'):
+                self.assertNotIn(token, source)
+        enum_body = header.split('enum class Toggle {', 1)[1].split('EnumCount,', 1)[0]
+        enum_names = re.findall(r'^\s*([A-Za-z_][A-Za-z0-9_]*),\s*$', enum_body, re.MULTILINE)
+        table_names = re.findall(r'^\s*\{Toggle::([A-Za-z_][A-Za-z0-9_]*),',
+                                 table, re.MULTILINE)
+        self.assertGreater(len(enum_names), 100)
+        self.assertEqual(enum_names, table_names)
+        self.assertIn('functions->LoadDeviceProcs(', device)
+        self.assertNotRegex(device, r'functions->CmdDraw(?:Indexed)?(?:Indirect)?\s*=')
+        self.assertIn('"clear_color_with_draw"', table)
+        self.assertIn('"d3d11_disable_map_on_default_buffers"', table)
 
 
 class NativeAdapterLimitModeTest(unittest.TestCase):

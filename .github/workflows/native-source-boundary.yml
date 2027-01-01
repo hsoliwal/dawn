@@ -23,6 +23,7 @@ jobs:
           removed_paths=(
             src/emdawnwebgpu third_party/emdawnwebgpu
             src/dawn/node src/dawn/wire include/dawn/wire
+            src/dawn/utils/WireHelper.cpp src/dawn/utils/WireHelper.h
             src/utils/chromium_test_compat
             webgpu-cts third_party/webgpu-cts scripts/dawn_node_cts
             build_overrides infra
@@ -76,6 +77,19 @@ jobs:
           set -euo pipefail
           python3 -m py_compile generator/dawn_json_parsing.py
           python3 tools/native_build_test.py RemovedWireSchemaTest
+      - name: Reject retired wire test names and browser-only draw suppression
+        shell: bash
+        run: |
+          set -euo pipefail
+          if git grep -n -i -E 'wirehelper|flushwire|kwirebufferalignment' -- src/dawn; then
+            echo 'Retired Wire test symbol returned' >&2
+            exit 1
+          fi
+          if git grep -n -E 'VulkanSkipDraw|vulkan_skip_draw|NoopDrawFunction' -- src/dawn/native; then
+            echo 'Browser-only Vulkan draw override returned' >&2
+            exit 1
+          fi
+          python3 tools/native_build_test.py RemovedBrowserTestResidueTest
       - name: Verify native strict adapter mode and legacy compatibility
         shell: bash
         run: |

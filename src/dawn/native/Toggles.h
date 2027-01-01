@@ -221,7 +221,6 @@ enum class Toggle {
     NoWorkaroundDstAlphaAsSrcBlendFactorForBothColorAndAlphaDoesNotWork,
 
     ClearColorWithDraw,
-    VulkanSkipDraw,
 
     D3D11DisableMapOnDefaultBuffers,
     D3D11UseUnmonitoredFence,
