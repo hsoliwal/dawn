@@ -55,8 +55,20 @@ const (
 	kExperimentCorporaSubDir = "corpora"
 	kExperimentCorpusSubDir  = "corpus"
 	kExperimentBinarySubDir  = "bin"
+	kExperimentCrashesSubDir = "crashes"
 	kExperimentSettingsFile  = "experiment.json"
 	kExperimentTaskStateFile = "state.json"
+)
+
+var (
+	crashArtifactPrefixes = []string{
+		"crash-",
+		"timeout-",
+		"oom-",
+		"leak-",
+		"slow-unit-",
+	}
+	crashesDirMutex sync.Mutex
 )
 
 // CorpusDef defines the name and relative path of a fuzzer corpus.
@@ -932,6 +944,56 @@ func hasValidProfraw(dir string, fsReader oswrapper.FilesystemReader) bool {
 	return true
 }
 
+// isCrashArtifactName reports whether name matches a standard libFuzzer reproducer artifact prefix.
+func isCrashArtifactName(name string) bool {
+	for _, prefix := range crashArtifactPrefixes {
+		if strings.HasPrefix(name, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// collectCrashArtifacts copies any libFuzzer reproducer artifacts found in task.TaskDir
+// into the experiment's top-level crashes/<fuzzer>/ directory.
+func collectCrashArtifacts(t *taskConfig, task ExperimentTask) error {
+	entries, err := t.osWrapper.ReadDir(task.TaskDir)
+	if err != nil {
+		return fmt.Errorf("failed to scan task directory '%s' for crash artifacts: %w", task.TaskDir, err)
+	}
+
+	var crashFiles []string
+	for _, entry := range entries {
+		if !entry.IsDir() && isCrashArtifactName(entry.Name()) {
+			crashFiles = append(crashFiles, entry.Name())
+		}
+	}
+	if len(crashFiles) == 0 {
+		return nil
+	}
+
+	crashesDir := filepath.Join(t.experimentPath, kExperimentCrashesSubDir, task.FuzzerName)
+
+	crashesDirMutex.Lock()
+	defer crashesDirMutex.Unlock()
+
+	if err := t.osWrapper.MkdirAll(crashesDir, 0755); err != nil {
+		return fmt.Errorf("failed to create crashes directory '%s': %w", crashesDir, err)
+	}
+
+	for _, name := range crashFiles {
+		srcPath := filepath.Join(task.TaskDir, name)
+		dstPath := filepath.Join(crashesDir, name)
+		if fileutils.IsFile(dstPath, t.osWrapper) {
+			continue
+		}
+		if err := fileutils.CopyFile(dstPath, srcPath, t.osWrapper); err != nil {
+			return fmt.Errorf("failed to copy crash artifact '%s' to '%s': %w", srcPath, dstPath, err)
+		}
+	}
+	return nil
+}
+
 // executeFuzzer runs a fuzzer binary in workDir against corpusOut and corpusPath with the specified
 // limitType and limitValue. It automatically configures timeouts, WGSL dictionary paths, and runtime
 // library flags, and retries on transient "text file busy" errors.
@@ -1309,6 +1371,10 @@ func executeExperimentTask(ctx context.Context, t *taskConfig, binDir string, ta
 
 	logPath := filepath.Join(task.TaskDir, "fuzzer.log")
 	_ = t.osWrapper.WriteFile(logPath, out, 0644)
+
+	if err := collectCrashArtifacts(t, task); err != nil {
+		return err
+	}
 
 	actualRuns, err := parseActualRuns(out)
 	if err != nil {

@@ -107,16 +107,9 @@ namespace dawn::native {
 //
 // The implementation of functions in this file can have a lot of control flow and corner cases
 // so each modification should come with extensive tests and ensure 100% code coverage of the
-// modified functions. See instructions at
-// https://chromium.googlesource.com/chromium/src/+/main/docs/testing/code_coverage.md#local-coverage-script
-// to run the test with code coverage. A command line that worked in the past (with the right
-// GN args for the out/coverage directory in a Chromium checkout) is:
-//
-/*
-   python tools/code_coverage/coverage.py dawn_unittests -b out/coverage -o out/report -c \
-       "out/coverage/dawn_unittests --gtest_filter=SubresourceStorage\*" -f \
-       third_party/dawn/src/dawn/native
-*/
+// modified functions. Use a coverage-instrumented native CMake build of dawn_unittests and
+// run with --gtest_filter=SubresourceStorageTest.*. Inspect the coverage of the modified
+// functions with your compiler's coverage tooling.
 //
 // TODO(crbug.com/dawn/836): Make the recompression optional, the calling code should know
 // if recompression can happen or not in Update() and Merge()

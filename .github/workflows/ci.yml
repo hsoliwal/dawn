@@ -139,6 +139,7 @@ jobs:
           cmake
           -S .
           -B out/${{ matrix.build_type }}
+          -DDAWN_CI_LINUX_GCC_UNIT_TESTS=${{ inputs.build_tests && matrix.os == 'ubuntu-latest' && matrix.toolchain == 'gcc' && 'ON' || 'OFF' }}
           -C .github/workflows/dawn-ci.cmake
           -DCMAKE_CXX_COMPILER=${{ matrix.cpp_compiler }}
           -DCMAKE_C_COMPILER=${{ matrix.c_compiler }}

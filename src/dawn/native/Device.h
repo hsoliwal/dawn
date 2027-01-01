@@ -297,7 +297,7 @@ class DeviceBase : public ErrorSink,
     InternalPipelineStore* GetInternalPipelineStore();
     ResultOrError<ResourceTableDefaultResources*> GetOrCreateResourceTableDefaultsResource();
 
-    // For Dawn Wire
+    // Native error-object factories.
     BufferBase* APICreateErrorBuffer(const BufferDescriptor* desc);
     ComputePipelineBase* APICreateErrorComputePipeline(StringView label);
     ExternalTextureBase* APICreateErrorExternalTexture();

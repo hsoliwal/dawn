@@ -1537,7 +1537,7 @@ TextureBase* DeviceBase::APICreateTexture(const TextureDescriptor* descriptor) {
     return ReturnToAPI(std::move(result));
 }
 
-// For Dawn Wire
+// Native error-object factories.
 
 BufferBase* DeviceBase::APICreateErrorBuffer(const BufferDescriptor* desc) {
     if (desc->mappedAtCreation) {
@@ -1553,8 +1553,8 @@ BufferBase* DeviceBase::APICreateErrorBuffer(const BufferDescriptor* desc) {
 
     UnpackedPtr<BufferDescriptor> unpacked;
     [[maybe_unused]] bool invalid =
-        ConsumedError(ValidateBufferDescriptor(this, desc), &unpacked, InternalErrorType::OutOfMemory,
-                      "calling %s.CreateBuffer(%s).", this, desc);
+        ConsumedError(ValidateBufferDescriptor(this, desc), &unpacked,
+                      InternalErrorType::OutOfMemory, "calling %s.CreateBuffer(%s).", this, desc);
 
     return ReturnToAPI(BufferBase::MakeError(this, desc));
 }

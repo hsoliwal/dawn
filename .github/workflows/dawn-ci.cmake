@@ -7,6 +7,13 @@ if (WIN32)
 endif ()
 set(DAWN_FETCH_DEPENDENCIES ON CACHE BOOL "")
 set(DAWN_ENABLE_INSTALL ON CACHE BOOL "")
+# Only the Linux GCC unit-test job enables this mode on its fresh build tree.
+# Append to the environment before CMake initializes its C++ flags so that
+# inherited CXXFLAGS and toolchain CMAKE_CXX_FLAGS_INIT are preserved.
+if (DAWN_CI_LINUX_GCC_UNIT_TESTS)
+    set(DAWN_ALWAYS_ASSERT ON CACHE BOOL "")
+    set(ENV{CXXFLAGS} "$ENV{CXXFLAGS} -D_GLIBCXX_ASSERTIONS=1")
+endif ()
 if (CMAKE_SYTEM_NAME STREQUAL "Linux")
     # `sccache` seems effective only on linux.
     # for windows, we could look into `buildcache`

@@ -69,11 +69,6 @@ TEST_P(NonzeroBufferCreationTests, BufferCreationWithMapWriteWithoutCopyDstUsage
 // Verify that each byte of the buffer has all been initialized to 1 with the toggle enabled when
 // it is created with mappedAtCreation == true.
 TEST_P(NonzeroBufferCreationTests, BufferCreationWithMappedAtCreation) {
-    // When we use Dawn wire, the lazy initialization of the buffers with mappedAtCreation == true
-    // are done in the Dawn wire and we don't plan to get it work with the toggle
-    // "nonzero_clear_resources_on_creation_for_testing" (we will have more tests on it in the
-    // BufferZeroInitTests.
-
     // TODO(crbug.com/473894293): [Capture] validation error: no CopyDst usage.
     DAWN_SUPPRESS_TEST_IF(IsCaptureReplayCheckingEnabled());
 

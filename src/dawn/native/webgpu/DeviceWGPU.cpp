@@ -196,8 +196,6 @@ Device::Device(AdapterBase* adapter,
         },
         nullptr, reinterpret_cast<void*>(outerDeviceRef)};
 
-    // TODO(crbug.com/413053623): use adapterRequestDevice instead as dawn_wire doesn't support
-    // adapterCreateDevice.
     mInnerHandle = wgpu->adapterCreateDevice(innerAdapter, &apiDesc);
 }
 

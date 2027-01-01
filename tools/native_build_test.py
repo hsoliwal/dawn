@@ -429,6 +429,28 @@ class NativeBoundaryDocumentationTest(unittest.TestCase):
                 with self.subTest(path=relative, token=token):
                     self.assertNotIn(token, text)
 
+    def test_native_source_guidance_does_not_reference_removed_browser_paths(self):
+        retired = {
+            'src/dawn/native/Device.cpp': ('For Dawn Wire',),
+            'src/dawn/native/Device.h': ('For Dawn Wire',),
+            'src/dawn/native/SubresourceStorage.h': ('tools/code_coverage/coverage.py',
+                                                     'GN args for the out/coverage'),
+            'src/dawn/native/webgpu/DeviceWGPU.cpp': ("dawn_wire doesn't support",),
+            'src/dawn/tests/end2end/NonzeroBufferCreationTests.cpp': ('When we use Dawn wire',),
+            'src/dawn/tests/end2end/FramebufferFetchTests.cpp': ("DawnWire doesn't support",),
+            'src/dawn/tests/white_box/VulkanImageWrappingTests.cpp': ("DawnWire doesn't support",),
+        }
+        for relative, tokens in retired.items():
+            text = (ROOT / relative).read_text(encoding='utf-8')
+            for token in tokens:
+                with self.subTest(path=relative, token=token):
+                    self.assertTrue(token not in text, f'{relative}: retired guidance {token}')
+        coverage = (ROOT / 'src/dawn/native/SubresourceStorage.h').read_text(encoding='utf-8')
+        self.assertIn('100% code coverage', coverage)
+        self.assertIn('--gtest_filter=SubresourceStorageTest.*', coverage)
+        forwarding = (ROOT / 'src/dawn/native/webgpu/DeviceWGPU.cpp').read_text(encoding='utf-8')
+        self.assertIn('wgpu->adapterCreateDevice(innerAdapter, &apiDesc)', forwarding)
+
     def test_retired_wire_merge_residue_is_absent(self):
         for relative in ('src/dawn/utils/TerribleCommandBuffer.cpp',
                          'src/dawn/utils/TerribleCommandBuffer.h'):

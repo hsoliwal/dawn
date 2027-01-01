@@ -134,7 +134,6 @@ class VulkanImageWrappingTestBase : public DawnTestWithParams<ImageWrappingParam
     }
 
     void TearDown() override {
-
         defaultTexture = nullptr;
         testTextures = {};
         mBackend = nullptr;
@@ -1289,7 +1288,7 @@ class VulkanImageWrappingMultithreadTests : public VulkanImageWrappingUsageTests
     std::vector<wgpu::FeatureName> GetRequiredFeatures() override {
         std::vector<wgpu::FeatureName> features =
             VulkanImageWrappingUsageTests::GetRequiredFeatures();
-        // TODO(crbug.com/dawn/1678): DawnWire doesn't support thread safe API yet.
+        // Require native implicit device synchronization for concurrent wrapping.
         features.push_back(wgpu::FeatureName::ImplicitDeviceSynchronization);
         return features;
     }
@@ -1299,7 +1298,6 @@ class VulkanImageWrappingMultithreadTests : public VulkanImageWrappingUsageTests
         if (IsSkipped() || HasFatalFailure()) {
             return;
         }
-        // TODO(crbug.com/dawn/1678): DawnWire doesn't support thread safe API yet.
     }
 };
 
