@@ -56,7 +56,12 @@ fuzzing pass and passing it to Mesa's software Vulkan driver
    `third_party/llvm-dev` and `third_party/zstd` packages, or can be
    invoked directly as `python3 tools/fetch_dawn_dependencies.py --fetch-mesa`.
 
-2. Enable the Mesa and Vulkan fuzzer build flags in addition to the
+2. Install Mako and PyYAML into the native Python environment selected by
+   CMake's `Python3_EXECUTABLE` (for example, a development virtual
+   environment). Mesa code generation uses this interpreter and checks
+   that both packages can be imported during configuration.
+
+3. Enable the Mesa and Vulkan fuzzer build flags in addition to the
    base fuzzer flags above (plus the IR binary flag if building
    `tint_ir_mesa_fuzzer`):
 

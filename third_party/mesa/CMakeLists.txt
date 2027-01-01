@@ -41,11 +41,21 @@ set(MESA_ZSTD_DIR "${DAWN_THIRD_PARTY_DIR}/zstd" CACHE PATH "Path to zstd prebui
 
 include("${CMAKE_CURRENT_SOURCE_DIR}/mesa_sources.cmake")
 
-find_package(Python3 REQUIRED)
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+execute_process(
+    COMMAND "${Python3_EXECUTABLE}" -c "import mako; import yaml"
+    RESULT_VARIABLE _mesa_python_dependencies_result
+    ERROR_VARIABLE _mesa_python_dependencies_error
+)
+if(NOT "${_mesa_python_dependencies_result}" STREQUAL "0")
+    message(FATAL_ERROR
+        "Mesa codegen requires Mako and PyYAML in Python3_EXECUTABLE (${Python3_EXECUTABLE}).\n"
+        "Install these packages into that native Python environment.\n"
+        "${_mesa_python_dependencies_error}")
+endif()
 
 set(_mesa_src_dir "${CMAKE_CURRENT_SOURCE_DIR}")
 set(_mesa_gen_dir "${CMAKE_CURRENT_BINARY_DIR}")
-set(_vpython_spec "${PROJECT_SOURCE_DIR}/vpython.toml")
 set(_mesa_action_script "${_mesa_src_dir}/mesa_action.py")
 set(_mesa_icd_json "${CMAKE_BINARY_DIR}/lvp_icd.json")
 
@@ -99,21 +109,18 @@ function(_mesa_action target_name)
         "PYTHON_SCRIPT"
         "INPUTS;OUTPUTS;ARGS;DEPENDS"
     )
-    set(_cmd_args
-        "--vpython-spec" "${_vpython_spec}"
-    )
+    set(_cmd_args)
     if(ARG_CAPTURE_STDOUT)
         list(GET ARG_OUTPUTS 0 _first_out)
         list(APPEND _cmd_args "--capture-stdout" "${_first_out}")
     endif()
-    list(APPEND _cmd_args "--" "${ARG_PYTHON_SCRIPT}" ${ARG_ARGS})
+    list(APPEND _cmd_args "--" "${Python3_EXECUTABLE}" "${ARG_PYTHON_SCRIPT}" ${ARG_ARGS})
 
     add_custom_command(
         OUTPUT ${ARG_OUTPUTS}
-        COMMAND ${Python3_EXECUTABLE} "${_mesa_action_script}" ${_cmd_args}
+        COMMAND "${Python3_EXECUTABLE}" "${_mesa_action_script}" ${_cmd_args}
         DEPENDS
             "${_mesa_action_script}"
-            "${_vpython_spec}"
             "${ARG_PYTHON_SCRIPT}"
             ${ARG_INPUTS}
             ${ARG_DEPENDS}

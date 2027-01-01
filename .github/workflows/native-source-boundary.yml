@@ -92,7 +92,10 @@ jobs:
           fi
           python3 tools/native_build_test.py RemovedBrowserTestResidueTest
       - name: Reject retired source linkage and coverage entry points
-        run: python3 tools/native_retired_entrypoints_test.py
+        run: |
+          set -euo pipefail
+          python3 tools/native_retired_entrypoints_test.py
+          python3 tools/native_mesa_codegen_test.py
       - name: Verify native contributor documentation
         shell: bash
         run: |

@@ -47,6 +47,8 @@ RULES = (
      SOURCE_PATHS),
     ('retired coverage runner', r'"vpython3"|tools/code_coverage/coverage[.]py',
      ('tools/src/cmd/fuzz', ':!**/*_test.go')),
+    ('retired Mesa Python tooling', r'"vpython3"|--vpython-spec|vpython[.]toml',
+     ('third_party/mesa/CMakeLists.txt', 'third_party/mesa/mesa_action.py')),
 )
 
 
@@ -78,6 +80,9 @@ class NativeRetiredEntrypointsTest(unittest.TestCase):
             'include/dawn/probe.h': 'void CopyExternalTextureForBrowser();\n',
             'src/dawn/native/CMakeLists.txt': 'target_link_libraries(native PRIVATE "dawn::dawn_wire")\n',
             'tools/src/cmd/fuzz/probe.go': 'task.runCmd("vpython3", args...)\n',
+            'third_party/mesa/CMakeLists.txt': 'set(_spec "${PROJECT_SOURCE_DIR}/vpython.toml")\n',
+            'third_party/mesa/mesa_action.py': 'cmd = ["vpython3", "--vpython-spec", spec]\n',
+
         }
         native = {
             'src/dawn/native/probe.cpp': (
@@ -89,6 +94,9 @@ class NativeRetiredEntrypointsTest(unittest.TestCase):
                 'target_link_libraries(native PRIVATE dawn::dawn_native)\n'
                 'set(DAWN_ENABLE_WIRE OFF)\n'),
             'tools/src/cmd/fuzz/probe.go': 'task.runCmd(llvmCovPath, args...)\n',
+            'third_party/mesa/CMakeLists.txt': 'COMMAND "${Python3_EXECUTABLE}" script.py\n',
+            'third_party/mesa/mesa_action.py': 'return subprocess.call(cmd)\n',
+
             # History or documentation may name retired mechanisms.
             'docs/history.md': 'dawn::wire / dawn_wire / CopyTextureForBrowser / vpython3\n',
             'tools/src/cmd/fuzz/probe_test.go': 'const oldRunner = "vpython3"\n',
