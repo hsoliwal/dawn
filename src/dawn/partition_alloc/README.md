@@ -1,11 +1,11 @@
-This directory provide Dawn a "no-op" partition_alloc implementation of raw_ptr. This is used only
-when `dawn_partition_alloc_dir` is not set.
+# Native PartitionAlloc compatibility shim
 
-# Why not using the PartitionAlloc "no-op" implementation?
-For now, we decided Dawn to provide its own. This allow the partition_alloc dependency to be
-optional. It makes it easier easier to integrate into other project (Skia,
-etc...) and build system (CMake, Bazel, etc..)
+The native CMake build uses the header-only shim in this directory to supply
+`raw_ptr`, `raw_ref` and related annotations without the real PartitionAlloc
+dependency. It retains compatible non-owning pointer semantics but does not
+provide BackupRefPtr memory-safety protection or runtime dangling-pointer
+detection. Keep this distinction when interpreting test results.
 
-Moreover, partition_alloc is still depending on chromium's //build for now. It
-means it can only be used inside Dawn who has the same dependency. It can't be
-used outside.
+The shim allows native Dawn consumers to build without Chromium's allocator
+build infrastructure. See [Dangling Pointer Detector](../../../docs/dangling-pointer-detector.md)
+for the native fork's support boundary.

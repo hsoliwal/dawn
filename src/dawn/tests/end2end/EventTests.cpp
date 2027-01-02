@@ -37,8 +37,10 @@
 
 #include "src/dawn/common/FutureUtils.h"
 #include "src/dawn/tests/DawnTest.h"
+#include "src/dawn/utils/NativeTestHelper.h"
 #include "src/dawn/utils/SystemUtils.h"
 #include "src/dawn/utils/WGPUHelpers.h"
+#include "src/utils/assert.h"
 
 namespace dawn {
 namespace {
@@ -77,9 +79,10 @@ wgpu::Device CreateExtraDevice(wgpu::Instance instance) {
     return device2;
 }
 
-std::pair<wgpu::Instance, wgpu::Device> CreateExtraInstance(utils::WireHelper* wireHelper,
-                                                            wgpu::InstanceDescriptor* desc) {
-    auto [instance2, nativeInstance] = wireHelper->CreateInstances(desc);
+std::pair<wgpu::Instance, wgpu::Device> CreateExtraInstance(
+    utils::NativeTestHelper* nativeTestHelper,
+    wgpu::InstanceDescriptor* desc) {
+    auto [instance2, nativeInstance] = nativeTestHelper->CreateInstances(desc);
 
     wgpu::Device device2 = CreateExtraDevice(instance2);
     DAWN_ASSERT(device2);
@@ -123,6 +126,7 @@ std::ostream& operator<<(std::ostream& o, WaitTypeAndCallbackMode waitMode) {
         case WaitTypeAndCallbackMode::Spin_AllowSpontaneous:
             return o << "Spin_AllowSpontaneous";
     }
+    DAWN_UNREACHABLE();
 }
 
 DAWN_TEST_PARAM_STRUCT(EventCompletionTestParams, WaitTypeAndCallbackMode);
@@ -156,7 +160,7 @@ class EventCompletionTests : public DawnTestWithParams<EventCompletionTestParams
         static constexpr auto kTimedWaitAny = wgpu::InstanceFeatureName::TimedWaitAny;
         desc.requiredFeatureCount = 1;
         desc.requiredFeatures = &kTimedWaitAny;
-        std::tie(testInstance, testDevice) = CreateExtraInstance(GetWireHelper(), &desc);
+        std::tie(testInstance, testDevice) = CreateExtraInstance(GetNativeTestHelper(), &desc);
         testQueue = testDevice.GetQueue();
     }
 
@@ -186,6 +190,7 @@ class EventCompletionTests : public DawnTestWithParams<EventCompletionTestParams
             case WaitTypeAndCallbackMode::Spin_AllowSpontaneous:
                 return wgpu::CallbackMode::AllowSpontaneous;
         }
+        DAWN_UNREACHABLE();
     }
     WaitType GetWaitType() {
         switch (GetParam().mWaitTypeAndCallbackMode) {
@@ -201,6 +206,7 @@ class EventCompletionTests : public DawnTestWithParams<EventCompletionTestParams
             case WaitTypeAndCallbackMode::Spin_AllowSpontaneous:
                 return WaitType::Spin;
         }
+        DAWN_UNREACHABLE();
     }
 
     bool IsSpontaneous() { return GetCallbackMode() == wgpu::CallbackMode::AllowSpontaneous; }
@@ -461,10 +467,10 @@ TEST_P(WaitAnyTests, UnsupportedTimeout) {
     wgpu::Instance instance2;
     wgpu::Device device2;
 
-    // When not using the wire, DawnTest will unconditionally enable TimedWaitAny since it's
+    // DawnTest unconditionally enables TimedWaitAny since it's
     // useful for other tests. For this test, we need it to be false to test validation.
     wgpu::InstanceDescriptor desc;
-    std::tie(instance2, device2) = CreateExtraInstance(GetWireHelper(), &desc);
+    std::tie(instance2, device2) = CreateExtraInstance(GetNativeTestHelper(), &desc);
 
     // UnsupportedTimeout is still validated if no futures are passed.
     for (uint64_t timeout : {uint64_t{1}, uint64_t{0}, UINT64_MAX}) {
@@ -544,7 +550,6 @@ TEST_P(WaitAnyTests, UnsupportedMixedSources) {
 // Test that submitting multiple heavy works then waiting one by one works.
 // This is a regression test for crbug.com/dawn/415561579
 TEST_P(WaitAnyTests, WaitHeavyWorksOneByOne) {
-    // Wire doesn't support timeouts unless its the Metal backend.
     // TODO(crbug.com/412761228): Once spontaneous events are supported in the other backends,
     // enable this test for them as well.
 

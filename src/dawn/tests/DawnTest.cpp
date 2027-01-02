@@ -76,12 +76,12 @@
 #include "src/dawn/tests/MockCallback.h"
 #include "src/dawn/tests/PartitionAllocSupport.h"
 #include "src/dawn/utils/ComboRenderPipelineDescriptor.h"
+#include "src/dawn/utils/NativeTestHelper.h"
 #include "src/dawn/utils/PlatformDebugLogger.h"
 #include "src/dawn/utils/SystemUtils.h"
 #include "src/dawn/utils/TestUtils.h"
 #include "src/dawn/utils/Timer.h"
 #include "src/dawn/utils/WGPUHelpers.h"
-#include "src/dawn/utils/WireHelper.h"
 #include "src/utils/assert.h"
 #include "src/utils/crash_handler.h"
 #include "src/utils/log.h"
@@ -606,7 +606,6 @@ void DawnTestEnvironment::ParseArgs(int argc, char** argv) {
 
         WarningLog() << " Unused argument: " << argv[i];
     }
-
 }
 
 std::unique_ptr<native::Instance> DawnTestEnvironment::CreateInstance(
@@ -1083,7 +1082,7 @@ DawnTestBase::DawnTestBase(const AdapterTestParam& param) : mParam(param) {
         return {0};
     };
 
-    mWireHelper = utils::CreateWireHelper(procs);
+    mNativeTestHelper = utils::CreateNativeTestHelper(procs);
 }
 
 DawnTestBase::~DawnTestBase() {
@@ -1102,7 +1101,7 @@ DawnTestBase::~DawnTestBase() {
     if ((IsD3D11() || IsD3D12()) && IsBackendValidationEnabled()) {
         mBackendAdapter.ResetInternalDeviceForTesting();
     }
-    mWireHelper.reset();
+    mNativeTestHelper.reset();
 
     // Check that all devices were destructed.
     EXPECT_EQ(gTestEnv->GetInstance()->GetDeviceCountForTesting(), 0u);
@@ -1395,7 +1394,7 @@ bool DawnTestBase::IsTsan() {
 }
 
 bool DawnTestBase::HasToggleEnabled(const char* toggle, const wgpu::Device& d) const {
-    auto toggles = native::GetTogglesUsed(GetWireHelper()->GetBackendDevice(d));
+    auto toggles = native::GetTogglesUsed(GetNativeTestHelper()->GetBackendDevice(d));
     return std::find_if(toggles.begin(), toggles.end(), [toggle](const char* name) {
                return strcmp(toggle, name) == 0;
            }) != toggles.end();
@@ -1433,8 +1432,8 @@ const gpu_info::DriverVersion& DawnTestBase::GetDriverVersion() const {
     return mBackendAdapter.GetDriverVersion();
 }
 
-utils::WireHelper* DawnTestBase::GetWireHelper() const {
-    return mWireHelper.get();
+utils::NativeTestHelper* DawnTestBase::GetNativeTestHelper() const {
+    return mNativeTestHelper.get();
 }
 
 std::vector<wgpu::FeatureName> DawnTestBase::GetRequiredFeatures() {
@@ -1723,7 +1722,7 @@ void DawnTestBase::SetUp() {
     mTestPlatform = CreateTestPlatform();
     gTestEnv->GetInstance()->SetPlatformForTesting(mTestPlatform.get());
 
-    instance = mWireHelper->RegisterInstance(gTestEnv->GetInstance()->Get());
+    instance = mNativeTestHelper->RegisterInstance(gTestEnv->GetInstance()->Get());
 
     // RequestAdapter is overridden to ignore RequestAdapterOptions, and select based on test
     // params.
@@ -2204,11 +2203,10 @@ void DawnTestBase::MapAsyncAndWait(const wgpu::Buffer& buffer,
     MockCppCallback<void (*)(wgpu::MapAsyncStatus, wgpu::StringView)> mockCb;
     EXPECT_CALL(mockCb, Call(wgpu::MapAsyncStatus::Success, _)).Times(1);
 
-    ASSERT_EQ(
-        instance.WaitAny(buffer.MapAsync(mapMode, offset, size, wgpu::CallbackMode::WaitAnyOnly,
-                                         mockCb.Callback()),
-                         UINT64_MAX),
-        wgpu::WaitStatus::Success);
+    ASSERT_EQ(instance.WaitAny(buffer.MapAsync(mapMode, offset, size,
+                                               wgpu::CallbackMode::WaitAnyOnly, mockCb.Callback()),
+                               UINT64_MAX),
+              wgpu::WaitStatus::Success);
 }
 
 void DawnTestBase::WaitABit(wgpu::Instance targetInstance) {
@@ -2223,7 +2221,7 @@ void DawnTestBase::WaitABit(wgpu::Instance targetInstance) {
 }
 
 void DawnTestBase::WaitForAllOperations() {
-    mWireHelper->WaitUntilIdle(gTestEnv->GetInstance(), instance);
+    mNativeTestHelper->WaitUntilIdle(gTestEnv->GetInstance(), instance);
 }
 
 DawnTestBase::ReadbackReservation DawnTestBase::ReserveReadback(wgpu::Device targetDevice,
@@ -2443,7 +2441,6 @@ void DawnTestBase::StartTestTimer(float expected_max_time) {
 }
 
 void DawnTestBase::ResolveDeferredExpectationsNow() {
-
     Mutex::AutoLock lg(&mMutex);
     MapSlotsSynchronously(mReadbackSlots);
     CheckReplayedReadbackBuffers(mReadbackSlots);

@@ -37,9 +37,7 @@ using ::testing::Not;
 using ::testing::StrEq;
 
 class ToggleValidationTest : public ValidationTest {
-    void SetUp() override {
-        ValidationTest::SetUp();
-    }
+    void SetUp() override { ValidationTest::SetUp(); }
 };
 
 // Tests querying the detail of a toggle from native::InstanceBase works correctly.
@@ -60,6 +58,26 @@ TEST_F(ToggleValidationTest, QueryToggleInfo) {
         const native::ToggleInfo* toggleInfo = GetToggleInfo(kInvalidToggleName);
         ASSERT_EQ(nullptr, toggleInfo);
     }
+}
+
+// Chrome-only draw suppression is retired; native toggle entries remain queryable.
+TEST_F(ToggleValidationTest, RetiredBrowserDrawToggle) {
+    EXPECT_EQ(nullptr, GetToggleInfo("vulkan_skip_draw"));
+    EXPECT_NE(nullptr, GetToggleInfo("clear_color_with_draw"));
+    EXPECT_NE(nullptr, GetToggleInfo("d3d11_disable_map_on_default_buffers"));
+
+    const char* kRetiredToggleName = "vulkan_skip_draw";
+    wgpu::DeviceDescriptor descriptor;
+    wgpu::DawnTogglesDescriptor deviceTogglesDesc;
+    descriptor.nextInChain = &deviceTogglesDesc;
+    deviceTogglesDesc.enabledToggles = &kRetiredToggleName;
+    deviceTogglesDesc.enabledToggleCount = 1;
+
+    wgpu::Device deviceWithToggle =
+        wgpu::Device::Acquire(GetBackendAdapter().CreateDevice(&descriptor));
+    ASSERT_NE(nullptr, deviceWithToggle.Get());
+    EXPECT_THAT(native::GetTogglesUsed(deviceWithToggle.Get()),
+                Not(Contains(StrEq(kRetiredToggleName))));
 }
 
 // Tests overriding toggles when creating a device works correctly.

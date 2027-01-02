@@ -38,6 +38,10 @@ were removed in [PR #25](https://github.com/hsoliwal/dawn/pull/25).
 Native callers retain `Queue::WriteTexture`, `CommandEncoder::CopyTextureToTexture`,
 and external-texture bindings; specialized color/alpha conversion must use
 explicit native pipelines rather than the retired browser extension.
+The internal test harness uses direct native dispatch via `NativeTestHelper`,
+without the retired Wire test names. The Chromium-only Vulkan draw-suppression
+toggle was also retired: native Vulkan dispatch uses the loaded driver draw
+functions. Native shader regression fixtures and dependency provenance are retained.
 
 ### The architecture in one minute
 

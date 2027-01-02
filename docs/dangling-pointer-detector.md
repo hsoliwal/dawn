@@ -9,31 +9,25 @@ especially in face of future modifications to the code. Hence, they are a source
 highly discouraged unless you are able to ensure that they can never be used after the pointed-to
 objects are freed.
 
-Dawn tests are configured to detect dangling pointers.
+## Level of support in this native fork
 
-## Level of support
+The standalone CMake build uses the local
+[PartitionAlloc compatibility shim](../src/dawn/partition_alloc/README.md).
+Its `raw_ptr<T>` is a non-owning wrapper, not the real BackupRefPtr allocator
+or an active dangling-pointer detector. Its pointer-trait constants are
+provided for source compatibility; they do not activate runtime diagnostics.
 
-The dangling pointer detector is an optional dependency of Dawn. It is enabled only when running
-tests in the dawn_standalone configuration. It is also enforced as part of Chrome's tests.
-
-It is currently enforced under this configuration:
-
-| System      | Compiler | Build system | Directory   | Final embedder       | Misc                         |
-| ----------- | -------- | ------------ | ----------- | -------------------- | ---------------------------- |
-| ✅ Android  | ✅ Clang | ✅ GN        | ✅ src/dawn | ✅ Dawn (standalone) | ❌ windows + debug           |
-| ✅ Windows  | ✅ GCC   | ❌ CMake     | ❌ src/tint | ❌ Skia              | ❌ windows + component_build |
-| ✅ Mac      | ❌ MSVC  | ❌ Bazel     |             | ✅ Chrome            | ❌ sanitizers                |
-| ✅ Linux    | ❌ _     | ❌ _         |             | ❌ _                 | ✅ _                         |
-| ✅ ChromeOS |          |              |             |                      |                              |
-| ✅ Fuchsia  |          |              |             |                      |                              |
-| ❌ iOS      |          |              |             |                      |                              |
-| ❌ _        |          |              |             |                      |                              |
+[PartitionAllocSupport.cpp](../src/dawn/tests/PartitionAllocSupport.cpp)
+retains optional test hooks guarded by `DAWN_ENABLE_PARTITION_ALLOC`, for
+configurations with a real compatible allocator. The native CMake build
+does not enable these hooks or provide the allocator. No platform-specific
+detector support matrix is asserted for this fork.
 
 ## raw_ptr<>
 
-A `raw_ptr<T>` is a non-owning pointer. When using this kind of pointer, the severity of UAFs can be
-reduced, because they are protected by
-[MiraclePtr/BackupRefPtr](https://security.googleblog.com/2022/09/use-after-freedom-miracleptr.html)
+A `raw_ptr<T>` is a non-owning pointer. A real compatible allocator may
+implement [MiraclePtr/BackupRefPtr](https://security.googleblog.com/2022/09/use-after-freedom-miracleptr.html)
+protections; the native shim does not.
 
 A `raw_ptr<T>` is transparently usable as a `T*`. It should be used in class and struct member
 variable.
@@ -58,36 +52,25 @@ initial rewrite. We should investigate why. No new occurrences should be added.
 
 ## Pointer arithmetic
 
-The use of pointer arithmetic with `raw_ptr<T>` is discouraged and disabled by default. Usually a
+The use of pointer arithmetic with `raw_ptr<T>` is discouraged. Usually a
 container like `std::span<>` should be used instead of the `raw_ptr`.
 
 The `AllowPtrArithmetic` option can be used to enable pointer arithmetic. For instance:
 ```
-raw_ptr<T, AllowPtrArithmetic> artihmetic_ptr.
+raw_ptr<T, AllowPtrArithmetic> arithmetic_ptr;
 ```
 
-## Chrome's documentation
+## Diagnosing lifetime bugs
 
-The dangling pointer detector is part of Chrome too. You can use the main
-documentation:
+For native builds, inspect ownership and release paths with a debugger.
+When supported by the compiler and platform, use Dawn's native sanitizer
+configuration (for example `DAWN_ENABLE_ASAN=ON`) to investigate
+use-after-free errors. Sanitizer instrumentation is distinct from the
+optional real PartitionAlloc hooks.
+
+Upstream detector documentation is background only:
 - [Dangling pointers detector](https://chromium.googlesource.com/chromium/src/+/main/docs/dangling_ptr.md)
 - [Fixing dangling pointers guide](https://chromium.googlesource.com/chromium/src/+/main/docs/dangling_ptr_guide.md)
-
-## Dawn's specificities.
-
-Contrary to chrome, Dawn is not yet configured to display useful StackTraces and TaskTraces. It displays the error:
-```
-DanglingPointerDetector: A pointer was dangling!
-                         Documentation: https://source.chromium.org/chromium/chromium/src/+/main:third_party/dawn/docs/dangling-pointer-detector.md
-```
-
-To debug you can:
-- **remotely**: Find a failing bot on the CQ running tests inside Chrome. You
-  will find useful debugging informations.
-- **locally**: Use a debugger to display the StackTrace. Dawn is configured to crash when the
-  dangling raw_ptr is released. If needed, you can also understand where the memory was freed by
-  replacing `SetDanglingRawPtrReleasedFn` by `SetDanglingRawPtrDetectedFn` in
-  src/dawn/tests/PartitionAllocSupport.cpp`.
 
 ## Other resources
 - [MiraclePtr in Dawn design doc](https://docs.google.com/document/d/1wz45t0alQthsIU9P7_rQcfQyqnrBMXzrOjSzdQo-V-A/edit#heading=h.vn4i6wy373x7)

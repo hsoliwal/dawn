@@ -31,6 +31,7 @@
 #include "gtest/gtest.h"
 #include "src/dawn/common/Enumerator.h"
 #include "src/dawn/common/Sha3.h"
+#include "src/utils/assert.h"
 #include "src/utils/compiler.h"
 
 namespace dawn {
@@ -254,6 +255,7 @@ class Sha3Proxy {
                 []() { ASSERT_TRUE(false); }();
                 break;
         }
+        DAWN_UNREACHABLE();
     }
 
     std::vector<std::byte> Hash(Span<const std::byte> data) {
@@ -271,6 +273,7 @@ class Sha3Proxy {
                 []() { ASSERT_TRUE(false); }();
                 break;
         }
+        DAWN_UNREACHABLE();
     }
 
     void Update(Span<const std::byte> data) {
@@ -304,6 +307,7 @@ class Sha3Proxy {
                 []() { ASSERT_TRUE(false); }();
                 break;
         }
+        DAWN_UNREACHABLE();
     }
 
   private:

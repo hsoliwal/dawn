@@ -210,8 +210,8 @@ struct GLFWindowDestroyer {
 };
 
 namespace utils {
+class NativeTestHelper;
 class PlatformDebugLogger;
-class WireHelper;
 }  // namespace utils
 
 namespace detail {
@@ -770,8 +770,8 @@ class DawnTestBase {
     // Exposed device creation helper for tests to use when needing more than 1 device.
     wgpu::Device CreateDevice(std::string isolationKey = "");
 
-    // Get the WireHelper to assist in creating additional Instances when relevant in tests.
-    utils::WireHelper* GetWireHelper() const;
+    // Get the NativeTestHelper to assist in creating additional Instances when relevant in tests.
+    utils::NativeTestHelper* GetNativeTestHelper() const;
 
     // Called in SetUp() to get the features required to be enabled in the tests. The tests must
     // check if the required features are supported by the adapter in this function and guarantee
@@ -819,7 +819,7 @@ class DawnTestBase {
 
   private:
     AdapterTestParam mParam;
-    std::unique_ptr<utils::WireHelper> mWireHelper;
+    std::unique_ptr<utils::NativeTestHelper> mNativeTestHelper;
 
     // Helps generate unique userdata values passed to deviceLostUserdata.
     std::atomic<uintptr_t> mNextUniqueUserdata = 0;

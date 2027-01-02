@@ -142,7 +142,7 @@ MATCHER_P(BindGroupLayoutEq, other, "") {
 }
 
 namespace utils {
-class WireHelper;
+class NativeTestHelper;
 }  // namespace utils
 
 void InitDawnValidationTestEnvironment(int argc, char** argv);
@@ -188,7 +188,7 @@ class ValidationTest : public testing::Test {
     const dawn::native::ToggleInfo* GetToggleInfo(const char* name) const;
     bool HasToggleEnabled(const char* toggle) const;
     const dawn::utils::ComboLimits& GetSupportedLimits() const;
-    dawn::utils::WireHelper* GetWireHelper() const;
+    dawn::utils::NativeTestHelper* GetNativeTestHelper() const;
 
   protected:
     dawn::native::Adapter& GetBackendAdapter();
@@ -227,7 +227,7 @@ class ValidationTest : public testing::Test {
   private:
     std::unique_ptr<dawn::native::Instance> mDawnInstance;
     dawn::native::Adapter mBackendAdapter;
-    std::unique_ptr<dawn::utils::WireHelper> mWireHelper;
+    std::unique_ptr<dawn::utils::NativeTestHelper> mNativeTestHelper;
     WGPUDevice mLastCreatedBackendDevice;
 
     std::string mDeviceErrorMessage;

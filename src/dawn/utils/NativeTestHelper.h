@@ -25,52 +25,44 @@
 // OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 // OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-#include "src/dawn/utils/WireHelper.h"
+#ifndef SRC_DAWN_UTILS_NATIVETESTHELPER_H_
+#define SRC_DAWN_UTILS_NATIVETESTHELPER_H_
 
-#include "dawn/dawn_proc.h"
-#include "dawn/native/DawnNative.h"
-#include "src/utils/assert.h"
+#include <webgpu/webgpu_cpp.h>
+
+#include <memory>
+#include <utility>
+
+struct DawnProcTable;
+
+namespace dawn::native {
+class Instance;
+}  // namespace dawn::native
 
 namespace dawn::utils {
 
-WireHelper::WireHelper(const DawnProcTable& procs) {
-    dawnProcSetProcs(&procs);
-}
+// Sets the proc table the tests call through and creates or adopts their instances. Tests call
+// dawn::native directly: the wire client/server path was removed from this fork.
+class NativeTestHelper {
+  public:
+    explicit NativeTestHelper(const DawnProcTable& procs);
+    ~NativeTestHelper();
 
-WireHelper::~WireHelper() {
-    dawnProcSetProcs(nullptr);
-}
+    wgpu::Instance RegisterInstance(WGPUInstance backendInstance);
 
-wgpu::Instance WireHelper::RegisterInstance(WGPUInstance backendInstance) {
-    DAWN_ASSERT(backendInstance != nullptr);
-    return wgpu::Instance(backendInstance);
-}
+    // Create a native instance and the wgpu::Instance the test uses for it.
+    std::pair<wgpu::Instance, std::unique_ptr<dawn::native::Instance>> CreateInstances(
+        const wgpu::InstanceDescriptor* nativeDesc = nullptr);
 
-std::pair<wgpu::Instance, std::unique_ptr<dawn::native::Instance>> WireHelper::CreateInstances(
-    const wgpu::InstanceDescriptor* nativeDesc) {
-    auto nativeInstance = std::make_unique<dawn::native::Instance>(
-        reinterpret_cast<const WGPUInstanceDescriptor*>(nativeDesc));
-    return {RegisterInstance(nativeInstance->Get()), std::move(nativeInstance)};
-}
+    WGPUDevice GetBackendDevice(const wgpu::Device& device);
 
-WGPUDevice WireHelper::GetBackendDevice(const wgpu::Device& device) {
-    return device.Get();
-}
+    // Process events until the native instance reports no more work.
+    void WaitUntilIdle(dawn::native::Instance* nativeInstance,
+                       wgpu::Instance wgpuInstance = nullptr);
+};
 
-void WireHelper::WaitUntilIdle(dawn::native::Instance* serverInstance,
-                               wgpu::Instance clientInstance) {
-    while (dawn::native::InstanceProcessEvents(serverInstance->Get())) {
-        if (clientInstance != nullptr) {
-            clientInstance.ProcessEvents();
-        }
-    }
-    if (clientInstance != nullptr) {
-        clientInstance.ProcessEvents();
-    }
-}
-
-std::unique_ptr<WireHelper> CreateWireHelper(const DawnProcTable& procs) {
-    return std::make_unique<WireHelper>(procs);
-}
+std::unique_ptr<NativeTestHelper> CreateNativeTestHelper(const DawnProcTable& procs);
 
 }  // namespace dawn::utils
+
+#endif  // SRC_DAWN_UTILS_NATIVETESTHELPER_H_

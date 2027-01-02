@@ -922,11 +922,6 @@ static constexpr ToggleEnumAndInfoList kToggleNameAndInfoList = {{
       "Use Draw instead of ClearRenderTargetView() to clear color attachments. On D3D11, "
       "ClearRenderTargetView() does not always clear texture correctly.",
       "https://crbug.com/chromium/329702368", ToggleStage::Device}},
-    {Toggle::VulkanSkipDraw,
-     {"vulkan_skip_draw",
-      "Some chrome tests run with swiftshader, they don't care about the pixel output. This toggle "
-      "allows skipping expensive draw operations for them.",
-      "https://crbug.com/chromium/331688266", ToggleStage::Device}},
     {Toggle::D3D11DisableMapOnDefaultBuffers,
      {"d3d11_disable_map_on_default_buffers",
       "Disable the D3D11 MapOnDefaultBuffers path even when the device supports it.",

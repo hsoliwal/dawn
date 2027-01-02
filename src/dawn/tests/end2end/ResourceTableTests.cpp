@@ -39,6 +39,7 @@
 #include "src/dawn/utils/ComboRenderPipelineDescriptor.h"
 #include "src/dawn/utils/ScopedIgnoreValidationErrors.h"
 #include "src/dawn/utils/WGPUHelpers.h"
+#include "src/utils/assert.h"
 #include "src/utils/numeric.h"
 
 namespace dawn {
@@ -3631,6 +3632,7 @@ std::ostream& operator<<(std::ostream& os, BindlessReadKind read) {
         case BindlessReadKind::Render:
             return (os << "Render");
     }
+    DAWN_UNREACHABLE();
 }
 
 enum class BindfulWriteKind {
@@ -3650,6 +3652,7 @@ std::ostream& operator<<(std::ostream& os, BindfulWriteKind write) {
         case BindfulWriteKind::ComputeStorage:
             return (os << "ComputeStorage");
     }
+    DAWN_UNREACHABLE();
 }
 
 DAWN_TEST_PARAM_STRUCT(BindfulInteractionParams, BindlessReadKind, BindfulWriteKind);
@@ -3813,6 +3816,7 @@ class ResourceTableBindfulInteractionTests
             case BindfulWriteKind::RenderStorage:
                 return wgpu::TextureUsage::StorageBinding;
         }
+        DAWN_UNREACHABLE();
     }
 
     void EncodeBindfulWrite(wgpu::CommandEncoder encoder,

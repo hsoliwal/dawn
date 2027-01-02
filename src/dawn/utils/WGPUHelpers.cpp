@@ -33,10 +33,9 @@
 
 #include "absl/container/flat_hash_map.h"
 #include "src/dawn/common/Constants.h"
+#include "src/dawn/common/ExternalTextureParams.h"
 #include "src/utils/numeric.h"
 #include "src/utils/platform.h"
-
-#include "src/dawn/common/ExternalTextureParams.h"
 //
 namespace dawn::utils {
 
@@ -438,6 +437,7 @@ bool BackendRequiresCompat(wgpu::BackendType backend) {
         case wgpu::BackendType::Undefined:
             DAWN_UNREACHABLE();
     }
+    DAWN_UNREACHABLE();
 }
 
 const absl::flat_hash_map<wgpu::FeatureName, absl::flat_hash_set<wgpu::FeatureName>>
@@ -579,5 +579,5 @@ wgpu::SharedFence ImportFenceTo(const wgpu::Device& importingDevice,
             DAWN_UNREACHABLE();
     }
 }
-        //
+//
 }  // namespace dawn::utils

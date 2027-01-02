@@ -81,12 +81,12 @@ dawn_add_library(
   UTILITY_TARGET dawn_internal_config
   PRIVATE_HEADERS
     "BinarySemaphore.h"
+    "NativeTestHelper.h"
     "TestUtils.h"
-    "WireHelper.h"
   SOURCES
     "BinarySemaphore.cpp"
+    "NativeTestHelper.cpp"
     "TestUtils.cpp"
-    "WireHelper.cpp"
   DEPENDS
     dawn_wgpu_utils
     webgpu_cpp

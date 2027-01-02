@@ -125,6 +125,7 @@
 #define DAWN_UNREACHABLE()                                                \
     do {                                                                  \
         DAWN_CHECK(DAWN_ASSERT_LOOP_CONDITION && "Unreachable code hit"); \
+        std::abort();                                                     \
     } while (DAWN_ASSERT_LOOP_CONDITION)
 
 namespace dawn {

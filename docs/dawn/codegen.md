@@ -95,8 +95,6 @@ schema:
      this works.
 
 **`"native"`** native types that can be referenced by name in other things.
- - The legacy `"wire transparent"` annotation may still occur in `dawn.json`, but this
-   fork no longer generates or builds the Wire client/server library.
 
 **`"typedef"`** (usually only used for gradual deprecations):
  - `"type"`: the name of the things this is a typedef for.
