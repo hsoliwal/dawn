@@ -115,3 +115,39 @@ jobs:
           test -f src/tint/CMakeLists.txt
           grep -qF 'include(DawnNativeOnly)' CMakeLists.txt
           grep -qF 'Browser builds (Emscripten, emdawnwebgpu) were removed from this fork' src/cmake/DawnNativeOnly.cmake
+      - name: Exercise native generator outputs with real CMake
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! cmake_path="$(command -v cmake)" || [[ ! -x "$cmake_path" ]]; then
+            echo "CMake is required for native generator verification" >&2
+            exit 1
+          fi
+          "$cmake_path" --version
+          python_path=/usr/bin/python3
+          if [[ ! -x "$python_path" ]]; then
+            echo "System Python 3 is required for native generator verification" >&2
+            exit 1
+          fi
+          if ! "$python_path" -I -B -c 'import jinja2' >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends python3-jinja2
+          fi
+          "$python_path" -I -B -c 'import jinja2; print("Jinja2", jinja2.__version__)'
+          export DAWN_TEST_CMAKE="$cmake_path"
+          "$python_path" -I -B - <<'PY'
+          import sys
+          import unittest
+
+          sys.path.insert(0, "tools")
+          from native_build_test import NativeGeneratorTest
+
+          suite = unittest.defaultTestLoader.loadTestsFromTestCase(NativeGeneratorTest)
+          expected = suite.countTestCases()
+          if not expected:
+              raise SystemExit("Native generator verification loaded no tests")
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          if (not result.wasSuccessful() or result.testsRun != expected
+                  or result.skipped or result.expectedFailures):
+              raise SystemExit("Native generator verification did not pass every test")
+          PY
