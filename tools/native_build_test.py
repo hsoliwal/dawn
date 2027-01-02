@@ -900,13 +900,41 @@ class NativeGeneratorTest(unittest.TestCase):
 
     @unittest.skipUnless(CMAKE, 'CMake is required for generator build tests')
     def test_cmake_generator_rejects_javascript_as_a_native_source(self):
-        for filename in ('native.js', 'native.mjs', 'native.cjs', 'native.h.js'):
+        for filename in ('native.js', 'native.mjs', 'native.cjs', 'native.h.js',
+                         'native.JS', 'native.Mjs', 'native.h.JS', 'native.jsx'):
             with self.subTest(filename=filename):
                 configured = self.configure_generator('-DDAWN_TEST_JS_OUTPUT=' + filename)
                 self.assertNotEqual(configured.returncode, 0)
                 self.assertIn('Browser JavaScript outputs were removed from this fork',
                               configured.stderr)
                 self.assertFalse(self.output.exists())
+
+    @unittest.skipUnless(CMAKE, 'CMake is required for generator build tests')
+    def test_cmake_generator_rejects_browser_artifacts_as_native_outputs(self):
+        for filename in ('native.ts', 'native.mts', 'native.cts', 'native.tsx', 'native.wasm',
+                         'native.wat', 'native.html', 'native.HTM', 'native.css'):
+            with self.subTest(filename=filename):
+                configured = self.configure_generator('-DDAWN_TEST_JS_OUTPUT=' + filename)
+                self.assertNotEqual(configured.returncode, 0)
+                self.assertIn('Browser-only outputs were removed from this fork',
+                              configured.stderr)
+                self.assertFalse(self.output.exists())
+
+    @unittest.skipUnless(CMAKE, 'CMake is required for generator build tests')
+    def test_cmake_generator_uses_final_extension_for_native_outputs(self):
+        for filename, output_group in (('native.h.cpp', 1), ('native.json.hpp', 0),
+                                       ('native.h.metadata.json', 2)):
+            with self.subTest(filename=filename):
+                configured = self.configure_generator('-DDAWN_TEST_JS_OUTPUT=' + filename)
+                self.assertEqual(configured.returncode, 0,
+                                 configured.stdout + configured.stderr)
+                output_groups = (self.root / 'build/outputs.txt').read_text().splitlines()
+                self.assertEqual(len(output_groups), 3)
+                output = (self.output / filename).as_posix()
+                self.assertIn(output, output_groups[output_group].split(';'))
+                for group_index, group in enumerate(output_groups):
+                    if group_index != output_group:
+                        self.assertNotIn(output, group.split(';'))
 
 
 if __name__ == '__main__':
