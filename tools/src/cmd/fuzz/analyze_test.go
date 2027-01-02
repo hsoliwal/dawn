@@ -28,9 +28,13 @@
 package main
 
 import (
+	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"dawn.googlesource.com/dawn/tools/src/execwrapper"
+	"dawn.googlesource.com/dawn/tools/src/fileutils"
 	"dawn.googlesource.com/dawn/tools/src/oswrapper"
 	"github.com/stretchr/testify/require"
 )
@@ -197,22 +201,66 @@ func TestGenerateLcovReport_MissingTools(t *testing.T) {
 	require.Contains(t, err.Error(), "hermetic LLVM tool 'llvm-cov' not found in experiment bin directory")
 }
 
+const testLCOV = "SF:/native/src/tint/probe.cc\nLF:7\nLH:6\nend_of_record\n"
+
+func nativeCoverageFixture(t *testing.T) (string, string) {
+	t.Helper()
+	root := t.TempDir()
+	binDir := filepath.Join(root, "bin native")
+	require.NoError(t, os.MkdirAll(binDir, 0755))
+	for _, name := range []string{"llvm-cov" + fileutils.ExeExt, "fuzzer" + fileutils.ExeExt,
+		"libdxc.dll", "libmesa.so.1", "libmetal.dylib", "unrelated.txt"} {
+		require.NoError(t, os.WriteFile(filepath.Join(binDir, name), []byte("fixture"), 0755))
+	}
+	return binDir, filepath.Join(root, "coverage export")
+}
+
 func TestGenerateLcovReport_Success(t *testing.T) {
-	fs := oswrapper.CreateFSTestOSWrapper()
-	_ = fs.MkdirAll("/experiment/bin", 0755)
-	_ = fs.WriteFile("/experiment/bin/llvm-cov", []byte("mock-cov"), 0755)
-
-	ew := execwrapper.NewTestExecWrapperForSuccess([]byte("report generated"), nil)
-
+	binDir, output := nativeCoverageFixture(t)
+	ew := &nativeRecordingExec{output: map[int]string{1: testLCOV}}
 	cfg := &taskConfig{
 		mainConfig: mainConfig{
-			osWrapper:   fs,
+			osWrapper:   oswrapper.GetRealOSWrapper(),
 			execWrapper: ew,
 		},
 	}
-
-	err := generateLcovReport(cfg, "fuzzer", "/experiment/bin", "/outputs", "/inputs/coverage.profdata")
+	inputs := filepath.Join(filepath.Dir(output), "external profiles", "merged profile.profdata")
+	require.NoError(t, generateLcovReport(cfg, "fuzzer", binDir, output, inputs))
+	require.Len(t, ew.calls, 1)
+	require.Equal(t, []string{
+		filepath.Join(binDir, "llvm-cov"+fileutils.ExeExt),
+		"export", "--format=lcov", "--instr-profile=" + inputs,
+		"--ignore-filename-regex=/usr/.*", filepath.Join(binDir, "fuzzer"+fileutils.ExeExt),
+	}, ew.calls[0][:6])
+	require.ElementsMatch(t, []string{
+		"--object=" + filepath.Join(binDir, "libdxc.dll"),
+		"--object=" + filepath.Join(binDir, "libmesa.so.1"),
+		"--object=" + filepath.Join(binDir, "libmetal.dylib"),
+	}, ew.calls[0][6:])
+	content, err := os.ReadFile(filepath.Join(output, "coverage.lcov"))
 	require.NoError(t, err)
+	require.Equal(t, testLCOV, string(content))
+}
+
+func TestGenerateLcovReport_Diagnostics(t *testing.T) {
+	binDir, output := nativeCoverageFixture(t)
+	ew := execwrapper.NewTestExecWrapperForSuccess([]byte(testLCOV), []byte("warning: no coverage for plain.so"))
+	cfg := &taskConfig{mainConfig: mainConfig{osWrapper: oswrapper.GetRealOSWrapper(), execWrapper: ew}}
+	require.NoError(t, generateLcovReport(cfg, "fuzzer", binDir, output, filepath.Join(output, "coverage.profdata")))
+	content, err := os.ReadFile(filepath.Join(output, "coverage.lcov"))
+	require.NoError(t, err)
+	require.Equal(t, testLCOV, string(content))
+}
+
+func TestGenerateLcovReport_FailedExport(t *testing.T) {
+	binDir, output := nativeCoverageFixture(t)
+	// Even if LLVM emitted part of the report before failing, don't leave it on disk.
+	ew := &execwrapper.TestExecWrapper{Stdout: []byte("partial LCOV"), Stderr: []byte("invalid profile"), Err: errors.New("exit 1")}
+	cfg := &taskConfig{mainConfig: mainConfig{osWrapper: oswrapper.GetRealOSWrapper(), execWrapper: ew}}
+	err := generateLcovReport(cfg, "fuzzer", binDir, output, filepath.Join(output, "coverage.profdata"))
+	require.ErrorContains(t, err, "invalid profile")
+	_, err = os.Stat(filepath.Join(output, "coverage.lcov"))
+	require.True(t, os.IsNotExist(err))
 }
 
 func TestPrintStatsCSVAndReport(t *testing.T) {

@@ -429,6 +429,28 @@ class NativeBoundaryDocumentationTest(unittest.TestCase):
                 with self.subTest(path=relative, token=token):
                     self.assertNotIn(token, text)
 
+    def test_native_source_guidance_does_not_reference_removed_browser_paths(self):
+        retired = {
+            'src/dawn/native/Device.cpp': ('For Dawn Wire',),
+            'src/dawn/native/Device.h': ('For Dawn Wire',),
+            'src/dawn/native/SubresourceStorage.h': ('tools/code_coverage/coverage.py',
+                                                     'GN args for the out/coverage'),
+            'src/dawn/native/webgpu/DeviceWGPU.cpp': ("dawn_wire doesn't support",),
+            'src/dawn/tests/end2end/NonzeroBufferCreationTests.cpp': ('When we use Dawn wire',),
+            'src/dawn/tests/end2end/FramebufferFetchTests.cpp': ("DawnWire doesn't support",),
+            'src/dawn/tests/white_box/VulkanImageWrappingTests.cpp': ("DawnWire doesn't support",),
+        }
+        for relative, tokens in retired.items():
+            text = (ROOT / relative).read_text(encoding='utf-8')
+            for token in tokens:
+                with self.subTest(path=relative, token=token):
+                    self.assertTrue(token not in text, f'{relative}: retired guidance {token}')
+        coverage = (ROOT / 'src/dawn/native/SubresourceStorage.h').read_text(encoding='utf-8')
+        self.assertIn('100% code coverage', coverage)
+        self.assertIn('--gtest_filter=SubresourceStorageTest.*', coverage)
+        forwarding = (ROOT / 'src/dawn/native/webgpu/DeviceWGPU.cpp').read_text(encoding='utf-8')
+        self.assertIn('wgpu->adapterCreateDevice(innerAdapter, &apiDesc)', forwarding)
+
     def test_retired_wire_merge_residue_is_absent(self):
         for relative in ('src/dawn/utils/TerribleCommandBuffer.cpp',
                          'src/dawn/utils/TerribleCommandBuffer.h'):
@@ -878,13 +900,41 @@ class NativeGeneratorTest(unittest.TestCase):
 
     @unittest.skipUnless(CMAKE, 'CMake is required for generator build tests')
     def test_cmake_generator_rejects_javascript_as_a_native_source(self):
-        for filename in ('native.js', 'native.mjs', 'native.cjs', 'native.h.js'):
+        for filename in ('native.js', 'native.mjs', 'native.cjs', 'native.h.js',
+                         'native.JS', 'native.Mjs', 'native.h.JS', 'native.jsx'):
             with self.subTest(filename=filename):
                 configured = self.configure_generator('-DDAWN_TEST_JS_OUTPUT=' + filename)
                 self.assertNotEqual(configured.returncode, 0)
                 self.assertIn('Browser JavaScript outputs were removed from this fork',
                               configured.stderr)
                 self.assertFalse(self.output.exists())
+
+    @unittest.skipUnless(CMAKE, 'CMake is required for generator build tests')
+    def test_cmake_generator_rejects_browser_artifacts_as_native_outputs(self):
+        for filename in ('native.ts', 'native.mts', 'native.cts', 'native.tsx', 'native.wasm',
+                         'native.wat', 'native.html', 'native.HTM', 'native.css'):
+            with self.subTest(filename=filename):
+                configured = self.configure_generator('-DDAWN_TEST_JS_OUTPUT=' + filename)
+                self.assertNotEqual(configured.returncode, 0)
+                self.assertIn('Browser-only outputs were removed from this fork',
+                              configured.stderr)
+                self.assertFalse(self.output.exists())
+
+    @unittest.skipUnless(CMAKE, 'CMake is required for generator build tests')
+    def test_cmake_generator_uses_final_extension_for_native_outputs(self):
+        for filename, output_group in (('native.h.cpp', 1), ('native.json.hpp', 0),
+                                       ('native.h.metadata.json', 2)):
+            with self.subTest(filename=filename):
+                configured = self.configure_generator('-DDAWN_TEST_JS_OUTPUT=' + filename)
+                self.assertEqual(configured.returncode, 0,
+                                 configured.stdout + configured.stderr)
+                output_groups = (self.root / 'build/outputs.txt').read_text().splitlines()
+                self.assertEqual(len(output_groups), 3)
+                output = (self.output / filename).as_posix()
+                self.assertIn(output, output_groups[output_group].split(';'))
+                for group_index, group in enumerate(output_groups):
+                    if group_index != output_group:
+                        self.assertNotIn(output, group.split(';'))
 
 
 if __name__ == '__main__':

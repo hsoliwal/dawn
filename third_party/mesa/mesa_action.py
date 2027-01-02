@@ -25,23 +25,11 @@
 # CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-"""Helper wrapper for Mesa GN and CMake codegen actions.
+"""Run native Mesa codegen commands and optionally capture stdout.
 
-This script serves three roles for the native GN and CMake Mesa builds:
-1. Bridging to vpython3 (--vpython-spec): Dawn's root .gn configures
-   `script_executable` to use the bare hermetic CPython interpreter
-   (//third_party/cpython3/host/bin/python3), which does not automatically load
-   Dawn's root `vpython.toml`. Similarly, CMake invokes `${Python3_EXECUTABLE}`
-   directly. Mesa's Python codegen scripts require third-party packages like
-   `mako` and `pyyaml` defined in `vpython.toml`, so this wrapper re-invokes
-   them under `vpython3 -vpython-spec`.
-2. Running compiled build-time tools: GN `action()` targets can only execute a
-   Python script directly, so this wrapper is also used to invoke compiled host
-   binaries such as `glslang_validator`.
-3. Capturing stdout (--capture-stdout): Several upstream Mesa codegen scripts
-   print generated C/header source directly to stdout instead of accepting an
-   output file flag. When `--capture-stdout <path>` is passed, this script
-   captures the command's stdout and writes it to `<path>` only on success.
+CMake supplies the configured Python interpreter explicitly for Python scripts.
+Compiled host tools may be passed as commands as well. With --capture-stdout,
+write the generated output only if the command succeeds.
 """
 
 import argparse
@@ -54,8 +42,6 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--capture-stdout",
                         help="Write command stdout to this file")
-    parser.add_argument("--vpython-spec",
-                        help="Run command via vpython3 with this spec")
     parser.add_argument("cmd", nargs=argparse.REMAINDER)
     args = parser.parse_args()
 
@@ -65,9 +51,6 @@ def main():
     if not cmd:
         print("Error: no command specified", file=sys.stderr)
         return 1
-
-    if args.vpython_spec:
-        cmd = ["vpython3", "-vpython-spec", args.vpython_spec] + cmd
 
     if args.capture_stdout:
         res = subprocess.run(cmd, stdout=subprocess.PIPE)

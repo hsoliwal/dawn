@@ -32,23 +32,12 @@
 
 #include "src/tint/cmd/fuzz/common/helper.h"
 #include "src/tint/utils/command/cli.h"
-#include "src/tint/utils/containers/vector.h"
 #include "src/utils/compiler.h"
 
 namespace tint::fuzz::common {
 
 int ParseFuzzerOptions(FuzzerType type, int* argc, char*** argv, Options* options) {
     tint::cli::OptionSet opts;
-
-    tint::Vector<std::string_view, 8> arguments;
-    for (int i = 1; i < *argc; i++) {
-        // SAFETY: `*argv` comes from program main entry point and has at least `*argc` valid
-        // elements.
-        std::string_view arg(DAWN_UNSAFE_BUFFERS((*argv)[i]));
-        if (!arg.empty()) {
-            arguments.Push(arg);
-        }
-    }
 
     auto show_help = [&] {
         std::cerr << "Custom fuzzer options:" << '\n';
@@ -89,7 +78,7 @@ int ParseFuzzerOptions(FuzzerType type, int* argc, char*** argv, Options* option
 
     tint::cli::ParseOptions parse_opts;
     parse_opts.ignore_unknown = true;
-    if (auto res = opts.Parse(arguments, parse_opts); res != tint::Success) {
+    if (auto res = opts.Parse(argc, argv, parse_opts); res != tint::Success) {
         show_help();
         std::cerr << res.Failure();
         return 1;

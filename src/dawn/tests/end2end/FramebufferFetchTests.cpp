@@ -505,8 +505,6 @@ TEST_P(FramebufferFetchTests, MultisamplingIsSampleRasterization) {
 // Test that the backend correctly handles many framebuffer fetch render pipelines being created
 // concurrently for the same number of color attachments.
 TEST_P(FramebufferFetchTests, CreateRenderPipelineInParallel) {
-    // TODO(crbug.com/42240634): DawnWire doesn't support thread safe API yet.
-
     constexpr uint32_t kNumThreads = 16;
 
     wgpu::ShaderModule vsModule = utils::CreateShaderModule(device, R"(

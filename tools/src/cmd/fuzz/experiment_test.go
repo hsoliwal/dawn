@@ -28,6 +28,7 @@
 package main
 
 import (
+	"context"
 	"path/filepath"
 	"testing"
 
@@ -36,6 +37,136 @@ import (
 	"dawn.googlesource.com/dawn/tools/src/oswrapper"
 	"github.com/stretchr/testify/require"
 )
+
+func TestIsCrashArtifactName(t *testing.T) {
+	tests := []struct {
+		name string
+		want bool
+	}{
+		{"crash-da39a3ee", true},
+		{"timeout-01234567", true},
+		{"oom-abcdef01", true},
+		{"leak-89abcdef", true},
+		{"slow-unit-deadbeef", true},
+		{"fuzzer.log", false},
+		{"state.json", false},
+		{"coverage.profdata.gz", false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			require.Equal(t, tc.want, isCrashArtifactName(tc.name))
+		})
+	}
+}
+
+func TestCollectCrashArtifacts_CopiesMatchingFiles(t *testing.T) {
+	fs := oswrapper.CreateFSTestOSWrapper()
+	taskDir := "/experiment/results/default/tint_wgsl_fuzzer/wgsl_full/runs_5000/iter_1"
+	require.NoError(t, fs.MkdirAll(taskDir, 0755))
+	require.NoError(t, fs.WriteFile(filepath.Join(taskDir, "crash-abc123"), []byte("bad wgsl"), 0644))
+	require.NoError(t, fs.WriteFile(filepath.Join(taskDir, "timeout-def456"), []byte("slow wgsl"), 0644))
+	require.NoError(t, fs.WriteFile(filepath.Join(taskDir, "fuzzer.log"), []byte("log"), 0644))
+
+	cfg := &taskConfig{
+		mainConfig: mainConfig{
+			experimentPath: "/experiment",
+			osWrapper:      fs,
+		},
+	}
+	task := ExperimentTask{
+		FuzzerName: "tint_wgsl_fuzzer",
+		TaskDir:    taskDir,
+	}
+
+	require.NoError(t, collectCrashArtifacts(cfg, task))
+
+	crashBytes, err := fs.ReadFile("/experiment/crashes/tint_wgsl_fuzzer/crash-abc123")
+	require.NoError(t, err)
+	require.Equal(t, "bad wgsl", string(crashBytes))
+
+	timeoutBytes, err := fs.ReadFile("/experiment/crashes/tint_wgsl_fuzzer/timeout-def456")
+	require.NoError(t, err)
+	require.Equal(t, "slow wgsl", string(timeoutBytes))
+
+	require.False(t, fileutils.IsFile("/experiment/crashes/tint_wgsl_fuzzer/fuzzer.log", fs))
+}
+
+func TestCollectCrashArtifacts_NoCrashesDoesNotCreateDir(t *testing.T) {
+	fs := oswrapper.CreateFSTestOSWrapper()
+	taskDir := "/experiment/results/default/tint_wgsl_fuzzer/wgsl_full/runs_5000/iter_1"
+	require.NoError(t, fs.MkdirAll(taskDir, 0755))
+	require.NoError(t, fs.WriteFile(filepath.Join(taskDir, "fuzzer.log"), []byte("log"), 0644))
+
+	cfg := &taskConfig{
+		mainConfig: mainConfig{
+			experimentPath: "/experiment",
+			osWrapper:      fs,
+		},
+	}
+	task := ExperimentTask{
+		FuzzerName: "tint_wgsl_fuzzer",
+		TaskDir:    taskDir,
+	}
+
+	require.NoError(t, collectCrashArtifacts(cfg, task))
+	require.False(t, fileutils.IsDir("/experiment/crashes", fs))
+}
+
+func TestCollectCrashArtifacts_SkipsExistingDuplicate(t *testing.T) {
+	fs := oswrapper.CreateFSTestOSWrapper()
+	taskDir := "/experiment/results/default/tint_wgsl_fuzzer/wgsl_full/runs_5000/iter_2"
+	require.NoError(t, fs.MkdirAll(taskDir, 0755))
+	require.NoError(t, fs.MkdirAll("/experiment/crashes/tint_wgsl_fuzzer", 0755))
+	require.NoError(t, fs.WriteFile("/experiment/crashes/tint_wgsl_fuzzer/crash-abc123", []byte("existing"), 0644))
+	require.NoError(t, fs.WriteFile(filepath.Join(taskDir, "crash-abc123"), []byte("new"), 0644))
+
+	cfg := &taskConfig{
+		mainConfig: mainConfig{
+			experimentPath: "/experiment",
+			osWrapper:      fs,
+		},
+	}
+	task := ExperimentTask{
+		FuzzerName: "tint_wgsl_fuzzer",
+		TaskDir:    taskDir,
+	}
+
+	require.NoError(t, collectCrashArtifacts(cfg, task))
+	got, err := fs.ReadFile("/experiment/crashes/tint_wgsl_fuzzer/crash-abc123")
+	require.NoError(t, err)
+	require.Equal(t, "existing", string(got))
+}
+
+func TestExecuteExperimentTask_CollectsCrashBeforeInvalidRunCount(t *testing.T) {
+	fs := oswrapper.CreateFSTestOSWrapper()
+	taskDir := "/experiment/results/default/tint_ir_fuzzer/ir_full/runs_5000/iter_1"
+	require.NoError(t, fs.MkdirAll(taskDir, 0755))
+	require.NoError(t, fs.WriteFile(filepath.Join(taskDir, "crash-abc123"), []byte("reproducer"), 0644))
+
+	cfg := &taskConfig{mainConfig: mainConfig{
+		experimentPath: "/experiment",
+		osWrapper:      fs,
+		execWrapper:    execwrapper.NewTestExecWrapperForSuccess([]byte("crashed before reporting run count"), nil),
+	}}
+	task := ExperimentTask{
+		FuzzerName: "tint_ir_fuzzer",
+		CorpusName: "ir_full",
+		CorpusPath: "/experiment/corpora/ir_full",
+		LimitType:  ExperimentLimitTypeRuns,
+		LimitValue: 5000,
+		Iteration:  1,
+		TaskDir:    taskDir,
+	}
+
+	err := executeExperimentTask(context.Background(), cfg, "/experiment/bin", task, NormalizationScore{}, 0)
+	require.ErrorContains(t, err, "failed to parse actual runs")
+	got, err := fs.ReadFile("/experiment/crashes/tint_ir_fuzzer/crash-abc123")
+	require.NoError(t, err)
+	require.Equal(t, []byte("reproducer"), got)
+	got, err = fs.ReadFile(filepath.Join(taskDir, "crash-abc123"))
+	require.NoError(t, err)
+	require.Equal(t, []byte("reproducer"), got)
+}
 
 func TestCheckCMakeArgs(t *testing.T) {
 	baseline := "TINT_BUILD_FUZZERS:BOOL=ON\nTINT_BUILD_WGSL_READER:BOOL=TRUE\nDAWN_EMIT_COVERAGE:BOOL=1\n"
